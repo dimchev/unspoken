@@ -148,6 +148,7 @@ internal static class App
                 "approve" => PolicyCommands.Approve(ctx, rest),
                 "deny" => PolicyCommands.Deny(ctx, rest),
                 "mcp" => await McpCommand.RunAsync(ctx, rest).ConfigureAwait(false),
+                "gateway" => await GatewayCommands.RunAsync(ctx, rest).ConfigureAwait(false),
                 "config" => ConfigCommand.Run(ctx, rest),
                 "source" or "sources" => SourceCommands.Source(ctx, rest),
                 "link" => SourceCommands.Link(ctx, rest),

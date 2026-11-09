@@ -10,7 +10,7 @@ namespace Unspoken.Cli;
 /// Policy enforcement is shared with the shell path through <see cref="SecretBroker"/>.
 /// </summary>
 internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, TextReader input, TextWriter output,
-    Func<string, bool>? openApprovalWindow = null)
+    Func<string, bool>? openApprovalWindow = null, McpGateway? gateway = null)
 {
     public const string LatestProtocol = "2025-06-18";
     private static readonly string[] SupportedProtocols = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -19,6 +19,7 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
 
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private string _agent = agentFromConfig ?? AgentName.Default;
+    private bool _toolsListed;
 
     public string Agent => _agent;
 
@@ -69,7 +70,7 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
             {
                 "initialize" => Initialize(parameters),
                 "ping" => new JsonObject(),
-                "tools/list" => new JsonObject { ["tools"] = JsonNode.Parse(ToolDefinitions) },
+                "tools/list" => await ListToolsAsync(cancellationToken).ConfigureAwait(false),
                 "tools/call" => await CallToolAsync(parameters, cancellationToken).ConfigureAwait(false),
                 _ => throw new McpException(-32601, $"Method not found: {method}"),
             };
@@ -96,7 +97,7 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
         return new JsonObject
         {
             ["protocolVersion"] = requested is not null && SupportedProtocols.Contains(requested) ? requested : LatestProtocol,
-            ["capabilities"] = new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = false } },
+            ["capabilities"] = new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = gateway is not null } },
             ["serverInfo"] = new JsonObject { ["name"] = "unspoken", ["title"] = "Unspoken", ["version"] = App.Version },
             ["instructions"] = Help.McpInstructions,
         };
@@ -110,11 +111,17 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
         }
 
         var args = parameters?["arguments"] as JsonObject ?? [];
+        await RefreshGatewayAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (gateway is not null && McpGateway.TrySplit(tool, out var server, out var downstreamTool))
+            {
+                return await GatewayCallAsync(server, downstreamTool, args, cancellationToken).ConfigureAwait(false);
+            }
+
             return tool switch
             {
-                "unspoken_status" => StatusTool(),
+                "unspoken_status" => await StatusToolAsync(cancellationToken).ConfigureAwait(false),
                 "unspoken_list" => ListTool(args),
                 "unspoken_run" => await RunToolAsync(args, cancellationToken).ConfigureAwait(false),
                 "unspoken_http" => await HttpToolAsync(args, cancellationToken).ConfigureAwait(false),
@@ -126,16 +133,95 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
         {
             return ToolResult($"{ex.Message} [unspoken exit code {(int)ex.Code}: {ex.Code}]", structured: null, isError: true);
         }
+        catch (McpRemoteException ex)
+        {
+            return ToolResult($"The downstream server returned an error ({ex.Code}): {ex.Message}", structured: null, isError: true);
+        }
     }
 
-    private JsonNode StatusTool()
+    /// <summary>Own tools plus every visible gateway tool ("server__tool").</summary>
+    private async Task<JsonNode> ListToolsAsync(CancellationToken cancellationToken)
     {
+        var tools = JsonNode.Parse(ToolDefinitions)!.AsArray();
+        if (gateway is not null)
+        {
+            await gateway.EnsureStartedAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                using var vault = broker.OpenVault(writable: false);
+                foreach (var (server, tool) in gateway.Tools)
+                {
+                    var name = tool["name"]!.GetValue<string>();
+                    var qualified = $"{server}.{name}";
+                    if (!vault.IsToolVisible(_agent, qualified))
+                    {
+                        continue;
+                    }
+
+                    var copy = (JsonObject)tool.DeepClone();
+                    copy["name"] = server + McpGateway.Separator + name;
+                    var description = tool["description"] is JsonValue d && d.TryGetValue<string>(out var text) ? text : "";
+                    copy["description"] = $"[{server}]{(vault.ToolRequiresApproval(_agent, qualified) ? " (needs human approval)" : "")} {description}".TrimEnd();
+                    tools.Add((JsonNode)copy);
+                }
+            }
+            catch (UnspokenException)
+            {
+                // Locked: only Unspoken's own tools until the user unlocks (then we send list_changed).
+            }
+        }
+
+        _toolsListed = true;
+        return new JsonObject { ["tools"] = tools };
+    }
+
+    private async Task<JsonNode> GatewayCallAsync(string server, string tool, JsonObject args, CancellationToken cancellationToken)
+    {
+        var qualified = $"{server}.{tool}";
+        await ApprovalFlow.WithApprovalAsync(broker, _agent, () =>
+        {
+            broker.AuthorizeTool(_agent, qualified);
+            return true;
+        }, openApprovalWindow, cancellationToken).ConfigureAwait(false);
+
+        return await gateway!.CallAsync(server, tool, args, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Starts downstream servers once possible (e.g. after unlock) and tells the client its tool list changed.</summary>
+    private async Task RefreshGatewayAsync(CancellationToken cancellationToken)
+    {
+        if (gateway is not null && await gateway.EnsureStartedAsync(cancellationToken).ConfigureAwait(false) && _toolsListed)
+        {
+            await SendAsync(new JsonObject { ["jsonrpc"] = "2.0", ["method"] = "notifications/tools/list_changed" }).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<JsonNode> StatusToolAsync(CancellationToken cancellationToken)
+    {
+        await RefreshGatewayAsync(cancellationToken).ConfigureAwait(false);
         var status = broker.GetStatus(App.Version);
         var structured = JsonSerializer.SerializeToNode(status, UnspokenJson.Default.StatusInfo)!.AsObject();
         structured["agent"] = _agent;
         var text = !status.Initialized ? "No vault yet. Ask the user to run 'unspoken setup' in their own terminal."
             : !status.Unlocked ? "The vault is locked. Ask the user to run 'unspoken unlock' in their own terminal."
             : $"Unlocked until {status.UnlockedUntil:u}. {status.SecretCount} secrets. You are agent '{_agent}'.";
+
+        if (gateway is not null)
+        {
+            var problems = gateway.Problems.Where(p => p.Key != "*").Select(p => $"{p.Key}: {p.Value}").ToList();
+            structured["gatewayServers"] = new JsonArray(gateway.RunningServers.Select(s => (JsonNode)JsonValue.Create(s)!).ToArray());
+            structured["gatewayProblems"] = new JsonArray(problems.Select(p => (JsonNode)JsonValue.Create(p)!).ToArray());
+            if (gateway.RunningServers.Count > 0)
+            {
+                text += $" Gateway servers: {string.Join(", ", gateway.RunningServers)}.";
+            }
+
+            if (problems.Count > 0)
+            {
+                text += $" Not running: {string.Join("; ", problems)}.";
+            }
+        }
+
         return ToolResult(text, structured);
     }
 

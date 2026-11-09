@@ -32,6 +32,7 @@ internal sealed class VaultPayload
     public List<AccessRequest> Requests { get; set; } = [];
     public HumanProofSettings HumanProof { get; set; } = new();
     public Dictionary<string, SourceConfig> Sources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, DownstreamServer> Downstreams { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>An external secret store (e.g. an Azure Key Vault). Secrets can be linked to it instead of stored locally.</summary>
@@ -119,6 +120,33 @@ public sealed class AgentPolicy
     public List<string> Deny { get; set; } = [];
     public List<string> Approve { get; set; } = [];
     public bool CanCreate { get; set; } = true;
+
+    /// <summary>MCP gateway tools, as "server.tool" globs (e.g. "github.list_*").</summary>
+    public List<string> ToolAllow { get; set; } = ["*"];
+
+    public List<string> ToolDeny { get; set; } = [];
+    public List<string> ToolApprove { get; set; } = [];
+}
+
+/// <summary>
+/// An MCP server that the gateway starts and fronts. Stored inside the encrypted vault: it decides which program
+/// receives which secret, so changing it needs human proof.
+/// </summary>
+public sealed class DownstreamServer
+{
+    public string Command { get; set; } = "";
+
+    /// <summary>Arguments; may contain {{secret:NAME}} (filled in at launch; visible in the process list while running).</summary>
+    public List<string> Args { get; set; } = [];
+
+    /// <summary>Plain (non-secret) environment variables.</summary>
+    public Dictionary<string, string> Env { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>ENV_VAR -> secret name, injected from the vault at launch.</summary>
+    public Dictionary<string, string> SecretEnv { get; set; } = new(StringComparer.Ordinal);
+
+    public string? Cwd { get; set; }
+    public bool Enabled { get; set; } = true;
 }
 
 public sealed class AccessGrant

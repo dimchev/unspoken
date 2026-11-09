@@ -119,7 +119,7 @@ public static class SecretRunner
     }
 
     /// <summary>On Windows, find 'npm' as npm.cmd etc. via PATHEXT (Process.Start only appends .exe).</summary>
-    internal static string ResolveExecutable(string command)
+    public static string ResolveExecutable(string command)
     {
         if (!OperatingSystem.IsWindows() || Path.IsPathRooted(command) || command.Contains(Path.DirectorySeparatorChar)
             || command.Contains(Path.AltDirectorySeparatorChar))

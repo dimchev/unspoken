@@ -50,6 +50,45 @@ Existing config files are merged, not overwritten, and backed up to `*.unspoken.
 Errors carry the exact command the human should run (`unspoken unlock`, `unspoken approve K7Q2X`, `unspoken set name`).
 `unspoken guide >> AGENTS.md` prints the same rules for agents that only have a shell.
 
+## MCP gateway: Unspoken in front of your other MCP servers
+
+Most MCP setups keep tokens in plaintext in `mcp.json`, pass every response from every server straight into the chat,
+and let the agent call any tool. The gateway fixes all three.
+
+```bash
+unspoken gateway import .vscode/mcp.json --dry-run    # see what would happen
+unspoken gateway import .vscode/mcp.json              # human proof; moves tokens into the vault
+```
+
+```text
+before:  VS Code ──► github-mcp (GITHUB_TOKEN=ghp_... in mcp.json)
+after:   VS Code ──► unspoken ──► github-mcp (token injected from the vault at launch)
+                        └─ per-tool policy · approvals · masking · audit on every call
+```
+
+- **Import:** tokens in `env` (by name, e.g. `*_TOKEN`, `*_API_KEY`, `*PASSWORD*`, or by shape: `ghp_`, `sk-`, `xoxb-`, ...)
+  and in arguments (`--api-key X`, `--token=X`) become vault secrets. The file is rewritten to list only Unspoken. The
+  backup (`mcp.json.unspoken.bak`) has the tokens replaced by `{{secret:NAME}}`, so no plaintext copy is left behind.
+  Remote (`url`) servers and servers using client-side `${input:...}` variables are skipped and left in place.
+- **Manual:** `unspoken gateway add github --env GITHUB_TOKEN=github-token -- npx -y @modelcontextprotocol/server-github`
+  (arguments may contain `{{secret:NAME}}`).
+- **Tools** appear to the agent as `github__create_issue` etc., next to Unspoken's own tools. Denied tools are hidden;
+  tools that need approval say so.
+- **Per-tool rules** (globs on `server.tool`):
+  `unspoken policy set copilot --tool-deny 'github.delete_*' --tool-approve 'github.merge_*,postgres.execute*'`
+  Approvals use the same pop-up and grants as secrets.
+- **Every response is masked** (all vault values plus the tokens the server was started with). Downstream stderr is
+  masked too before it reaches logs. Every call is audited (`tool github.list_issues`).
+- **Tamper-resistant:** the gateway config lives inside the encrypted vault. Adding or importing servers needs human proof,
+  so an agent can't swap `github-mcp` for its own program to collect the token. Removing one doesn't need proof.
+- If the vault is locked, only Unspoken's own tools are listed. Once you unlock, the client is told the tool list changed.
+- `unspoken gateway list | test <name> | rm <name>`. `unspoken mcp --no-gateway` turns it off.
+
+Limits: downstream servers still receive the real token (they need it to work), so a malicious MCP server isn't stopped.
+Remote (HTTP/SSE) downstream servers aren't supported yet. Arguments with `{{secret:...}}` are visible in the process
+list while the server runs; prefer `--env`. If a config file with tokens was ever committed or synced, rotate those
+tokens.
+
 ## HTTP APIs: the secret never leaves Unspoken
 
 With `run`, the program you start receives the secret, and that program can be one the agent just wrote. For HTTP APIs
@@ -217,6 +256,7 @@ policy list|set|rm | protect <name> | unprotect <name> | requests | approve <id>
 config [set <key> <value> | test human-proof] | verify
 source add|list|test|rm | link <name> <source>/<secret>[@version] | link --all <source>
 http <METHOD> <URL> [-H ..] [--auth ..] [--json ..|--data ..] | allow-host <name> <host> | deny-host <name> <host>
+gateway import <mcp.json> [--dry-run] | gateway add <name> [--env VAR=secret] -- <cmd> | gateway list|test|rm
 run [-e ENV[=name]]... [--tag t] [--timeout 10m] -- <cmd> [args] | audit [--last N] [--json] [--verify]
 mcp [--agent name] | mcp install <client> [--scope user|workspace] [--agent name] | mcp clients | mcp config | guide
 ```
@@ -283,7 +323,7 @@ dotnet publish src/Unspoken.Cli -c Release -r linux-x64 --self-contained -p:Publ
 
 ## Status and roadmap
 
-**0.7.0 preview.** Not independently audited. Windows is tested. **macOS and Linux build cleanly but have not been run
+**0.8.0 preview.** Not independently audited. Windows is tested. **macOS and Linux build cleanly but have not been run
 yet** (no Mac or Linux machine was available). Their platform logic (paths, Terminal script quoting, config locations)
 is unit-tested.
 FIDO2 enrolment/verification against a **real** security key has not been run yet: the verifier is

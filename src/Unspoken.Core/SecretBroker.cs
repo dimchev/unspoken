@@ -245,6 +245,78 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
     /// <summary>For tests: replaces the network stack used by the HTTP broker.</summary>
     public HttpMessageHandler? HttpHandler { get; set; }
 
+    /// <summary>Policy + approval + audit for one gateway tool call ("server.tool"). Throws Denied / ApprovalRequired.</summary>
+    public void AuthorizeTool(string agent, string qualifiedTool)
+    {
+        var name = SecretVault.ToolPrefix + qualifiedTool;
+        AccessResult access;
+        using (var vault = OpenVault(writable: false))
+        {
+            access = vault.Evaluate(agent, [name]);
+        }
+
+        if (access.Decision == AccessDecision.Denied)
+        {
+            Audit.Record("tool", ok: false, detail: $"denied {qualifiedTool}", agent: agent);
+            throw new UnspokenException(access.Reason!, ExitCode.Denied);
+        }
+
+        if (access.Decision == AccessDecision.NeedsApproval)
+        {
+            string id;
+            using (var vault = OpenVault(writable: true))
+            {
+                id = vault.CreateRequest(agent, [name], $"tool {qualifiedTool}");
+                vault.Save();
+            }
+
+            Audit.Record("request", ok: true, detail: $"id={id} tool {qualifiedTool}", agent: agent);
+            throw new ApprovalRequiredException(
+                $"Human approval required for tool '{qualifiedTool}'. Ask the user to run 'unspoken approve {id}' in their own terminal, then retry.",
+                id, [name]);
+        }
+
+        Audit.Record("tool", ok: true, detail: qualifiedTool, agent: agent);
+    }
+
+    /// <summary>
+    /// Launch data for a downstream MCP server: its environment (plain + secrets from the vault), its arguments with
+    /// {{secret:NAME}} filled in, and the values to mask in everything it returns. The human configured this binding
+    /// (with human proof), so agent secret policies don't apply here; tool rules apply per call.
+    /// </summary>
+    public (DownstreamServer Config, Dictionary<string, string> Env, List<string> Args, List<KeyValuePair<string, string>> Redactions)
+        ResolveDownstream(string server)
+    {
+        using var vault = OpenVault(writable: false);
+        var config = vault.Downstreams.TryGetValue(server, out var c)
+            ? c
+            : throw new UnspokenException($"No gateway server '{server}'.", ExitCode.NotFound);
+
+        var env = new Dictionary<string, string>(config.Env, StringComparer.Ordinal);
+        var redactions = vault.AllValuesForRedaction().ToList();
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string Value(string secret)
+        {
+            if (!values.TryGetValue(secret, out var v))
+            {
+                v = SecretResolver.Resolve(vault, secret, SourceFactory);
+                values[secret] = v;
+                redactions.Add(new KeyValuePair<string, string>(secret, v));
+            }
+
+            return v;
+        }
+
+        foreach (var (envVar, secret) in config.SecretEnv)
+        {
+            env[envVar] = Value(secret);
+        }
+
+        var args = config.Args.Select(a => HttpBroker.FillPlaceholders(a, Value)).ToList();
+        Audit.Record("gateway", ok: true, secret: values.Count > 0 ? string.Join(",", values.Keys) : null, detail: $"start {server}");
+        return (config, env, args, redactions);
+    }
+
     /// <summary>
     /// Authorizes a brokered HTTP request: every referenced secret must be bound to the destination host, then the
     /// usual policy/approval checks run. Returns the request with secrets filled in (only Unspoken ever holds it).

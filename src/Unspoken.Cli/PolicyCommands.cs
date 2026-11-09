@@ -153,6 +153,7 @@ internal static class PolicyCommands
             Console.WriteLine($"  deny:    {Show(p.Deny)}");
             Console.WriteLine($"  approve: {Show(p.Approve)}");
             Console.WriteLine($"  create:  {(p.CanCreate ? "yes" : "no")}");
+            Console.WriteLine($"  tools allow: {Show(p.ToolAllow)}   deny: {Show(p.ToolDeny)}   approve: {Show(p.ToolApprove)}");
         }
 
         Terminal.Info("Agents without their own policy use 'default'. Secrets marked sensitive always need approval.");
@@ -163,7 +164,7 @@ internal static class PolicyCommands
 
     private static int SetPolicy(Context ctx, string[] rest)
     {
-        var a = ParsedArgs.Parse(rest, ["--allow", "--deny", "--approve", "--create"], ["--reset"]);
+        var a = ParsedArgs.Parse(rest, ["--allow", "--deny", "--approve", "--create", "--tool-allow", "--tool-deny", "--tool-approve"], ["--reset"]);
         if (a.Positionals.Count != 1)
         {
             throw new UnspokenException(PolicyUsage, ExitCode.Usage);
@@ -190,6 +191,21 @@ internal static class PolicyCommands
             policy.Approve = Patterns(a.GetAll("--approve"));
         }
 
+        if (a.Get("--tool-allow") is not null)
+        {
+            policy.ToolAllow = Patterns(a.GetAll("--tool-allow"));
+        }
+
+        if (a.Get("--tool-deny") is not null)
+        {
+            policy.ToolDeny = Patterns(a.GetAll("--tool-deny"));
+        }
+
+        if (a.Get("--tool-approve") is not null)
+        {
+            policy.ToolApprove = Patterns(a.GetAll("--tool-approve"));
+        }
+
         if (a.Get("--create") is { } create)
         {
             policy.CanCreate = create.ToLowerInvariant() switch
@@ -204,7 +220,8 @@ internal static class PolicyCommands
         vault.RevokeGrants(agent); // new rules start clean
         vault.Save();
         ctx.Audit.Record("policy", ok: true, detail: string.Create(CultureInfo.InvariantCulture,
-            $"agent={agent} allow={string.Join("|", policy.Allow)} deny={string.Join("|", policy.Deny)} approve={string.Join("|", policy.Approve)} create={policy.CanCreate}"));
+            $"agent={agent} allow={string.Join("|", policy.Allow)} deny={string.Join("|", policy.Deny)} approve={string.Join("|", policy.Approve)} create={policy.CanCreate} " +
+            $"tool-allow={string.Join("|", policy.ToolAllow)} tool-deny={string.Join("|", policy.ToolDeny)} tool-approve={string.Join("|", policy.ToolApprove)}"));
         Terminal.Info($"Policy for '{agent}' saved.");
         return 0;
     }
@@ -237,7 +254,8 @@ internal static class PolicyCommands
     private const string PolicyUsage = """
         Usage:
           unspoken policy list
-          unspoken policy set <agent|default> [--allow p,..] [--deny p,..] [--approve p,..] [--create yes|no] [--reset]
+          unspoken policy set <agent|default> [--allow p,..] [--deny p,..] [--approve p,..] [--create yes|no]
+                              [--tool-allow t,..] [--tool-deny t,..] [--tool-approve t,..] [--reset]
           unspoken policy rm <agent>
         Patterns: name globs (OPENAI_*, *-staging) or tag:<tag>. Use 'none' for an empty list.
         Example: unspoken policy set copilot --allow tag:dev,tag:staging --deny tag:prod --create no

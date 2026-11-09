@@ -41,7 +41,13 @@ internal static class Help
             AI agents - MCP (recommended):
               mcp install <client>           Connect vscode, claude-code, claude-desktop, cursor, gemini, windsurf, codex
               mcp clients | mcp config       Detected clients / generic JSON snippet
-              mcp [--agent name]             The MCP server itself (clients start it)
+              mcp [--agent name] [--no-gateway]   The MCP server itself (clients start it)
+
+            MCP gateway (Unspoken fronts your other MCP servers; no tokens left in mcp.json):
+              gateway import <mcp.json> [--dry-run]           Move tokens into the vault, point the file at Unspoken  [human proof]
+              gateway add <name> [--env VAR=secret] -- <cmd> [args]                                     [human proof]
+              gateway list | test <name> | rm <name>
+              policy set <agent> --tool-deny 'github.delete_*' --tool-approve 'github.merge_*'
 
             AI agents - shell (fallback):
               http <METHOD> <URL> [-H "K: {{secret:NAME}}"] [--auth bearer:NAME] [--json ..]

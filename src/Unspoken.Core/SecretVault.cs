@@ -150,6 +150,7 @@ public sealed class SecretVault : IDisposable
             payload.Secrets = new Dictionary<string, SecretEntry>(payload.Secrets, StringComparer.OrdinalIgnoreCase);
             payload.Policies = new Dictionary<string, AgentPolicy>(payload.Policies, StringComparer.OrdinalIgnoreCase);
             payload.Sources = new Dictionary<string, SourceConfig>(payload.Sources, StringComparer.OrdinalIgnoreCase);
+            payload.Downstreams = new Dictionary<string, DownstreamServer>(payload.Downstreams, StringComparer.OrdinalIgnoreCase);
             var vault = new SecretVault(paths, dek.ToArray(), file, payload, writeLock);
             writeLock = null;
             return vault;
@@ -311,6 +312,28 @@ public sealed class SecretVault : IDisposable
         var needsApproval = new List<string>();
         foreach (var name in names)
         {
+            // Gateway tools ("tool:github.merge_pull_request") follow the tool rules; grants work the same way.
+            if (name.StartsWith(ToolPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                var tool = name[ToolPrefix.Length..];
+                if (MatchesName(policy.ToolDeny, tool))
+                {
+                    return new AccessResult(AccessDecision.Denied, $"Policy for agent '{agent}' denies tool '{tool}'.", []);
+                }
+
+                if (!MatchesName(policy.ToolAllow, tool))
+                {
+                    return new AccessResult(AccessDecision.Denied, $"Tool '{tool}' is not on agent '{agent}''s tool allow list.", []);
+                }
+
+                if (MatchesName(policy.ToolApprove, tool) && !HasGrant(agent, name))
+                {
+                    needsApproval.Add(name);
+                }
+
+                continue;
+            }
+
             var e = Entry(name);
             if (Matches(policy.Deny, e))
             {
@@ -392,6 +415,48 @@ public sealed class SecretVault : IDisposable
     }
 
     public bool Deny(string id) => _payload.Requests.RemoveAll(r => Same(r.Id, id)) > 0;
+
+    // ---- MCP gateway: downstream servers and tool rules ------------------------------------
+
+    public const string ToolPrefix = "tool:";
+
+    public IReadOnlyDictionary<string, DownstreamServer> Downstreams => _payload.Downstreams;
+
+    /// <summary>Adds or replaces a downstream MCP server (loosening: callers must require human proof).</summary>
+    public void SetDownstream(string name, DownstreamServer server)
+    {
+        DownstreamName.Validate(name);
+        if (string.IsNullOrWhiteSpace(server.Command))
+        {
+            throw new UnspokenException("A downstream server needs a command.", ExitCode.Usage);
+        }
+
+        foreach (var (envVar, secret) in server.SecretEnv)
+        {
+            if (!SecretName.IsValidEnvVar(envVar))
+            {
+                throw new UnspokenException($"'{envVar}' is not a valid environment variable name.", ExitCode.Usage);
+            }
+
+            SecretName.Validate(secret);
+        }
+
+        _payload.Downstreams[name] = server;
+    }
+
+    public bool RemoveDownstream(string name) => _payload.Downstreams.Remove(name);
+
+    /// <summary>Tool visible to the agent at all (approval may still be needed).</summary>
+    public bool IsToolVisible(string agent, string qualifiedTool)
+    {
+        var policy = EffectivePolicy(agent);
+        return !MatchesName(policy.ToolDeny, qualifiedTool) && MatchesName(policy.ToolAllow, qualifiedTool);
+    }
+
+    public bool ToolRequiresApproval(string agent, string qualifiedTool) =>
+        MatchesName(EffectivePolicy(agent).ToolApprove, qualifiedTool) && !HasGrant(agent, ToolPrefix + qualifiedTool);
+
+    private static bool MatchesName(IEnumerable<string> patterns, string name) => patterns.Any(p => GlobMatches(p, name));
 
     /// <summary>Marks a request as prompted; false if a pop-up was already shown within <paramref name="quiet"/>.</summary>
     public bool TryMarkPrompted(string id, TimeSpan quiet)

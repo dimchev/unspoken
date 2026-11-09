@@ -117,23 +117,7 @@ internal static class McpInstaller
 
     private static void WriteJson(string path, McpConfigFormat format, string command, string[] args, string? unspokenHome)
     {
-        JsonObject root = [];
-        if (File.Exists(path) && File.ReadAllText(path) is { } text && !string.IsNullOrWhiteSpace(text))
-        {
-            try
-            {
-                root = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions
-                {
-                    CommentHandling = JsonCommentHandling.Skip,
-                    AllowTrailingCommas = true,
-                }) as JsonObject ?? throw new UnspokenException($"{path} is not a JSON object.");
-            }
-            catch (JsonException)
-            {
-                throw new UnspokenException($"Couldn't parse {path}; fix it or add the snippet from 'unspoken mcp config' by hand.");
-            }
-        }
-
+        var root = File.Exists(path) ? ReadJsonObject(path) : [];
         var key = format == McpConfigFormat.VsCodeServers ? "servers" : "mcpServers";
         if (root[key] is not JsonObject servers)
         {
@@ -143,6 +127,75 @@ internal static class McpInstaller
 
         servers[ServerName] = ServerEntry(format, command, args, unspokenHome);
         File.WriteAllText(path, ToJson(root) + Environment.NewLine);
+    }
+
+    /// <summary>Reads a JSON(C) config file (comments and trailing commas allowed).</summary>
+    public static JsonObject ReadJsonObject(string path)
+    {
+        var text = File.ReadAllText(path);
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonNode.Parse(text, documentOptions: new JsonDocumentOptions
+            {
+                CommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = true,
+            }) as JsonObject ?? throw new UnspokenException($"{path} is not a JSON object.");
+        }
+        catch (JsonException)
+        {
+            throw new UnspokenException($"Couldn't parse {path}; fix it or add the snippet from 'unspoken mcp config' by hand.");
+        }
+    }
+
+    /// <summary>
+    /// After a gateway import: removes the imported servers, makes sure Unspoken is listed, and writes a backup in
+    /// which the moved tokens are replaced by {{secret:NAME}} placeholders (a plain backup would keep them on disk).
+    /// </summary>
+    public static void RewriteForGateway(string path, IEnumerable<string> removeServers, string agent, string command, string? unspokenHome,
+        JsonObject sanitizedBackup)
+    {
+        var root = ReadJsonObject(path);
+        var format = root["servers"] is JsonObject ? McpConfigFormat.VsCodeServers : McpConfigFormat.McpServers;
+        var key = format == McpConfigFormat.VsCodeServers ? "servers" : "mcpServers";
+        if (root[key] is not JsonObject servers)
+        {
+            servers = [];
+            root[key] = servers;
+        }
+
+        foreach (var name in removeServers)
+        {
+            servers.Remove(name);
+        }
+
+        if (!servers.ContainsKey(ServerName))
+        {
+            servers[ServerName] = ServerEntry(format, command, ["mcp", "--agent", agent], unspokenHome);
+        }
+
+        File.WriteAllText(path + ".unspoken.bak", ToJson(sanitizedBackup) + Environment.NewLine);
+        File.WriteAllText(path, ToJson(root) + Environment.NewLine);
+    }
+
+    /// <summary>Agent name for a config file, from where it lives.</summary>
+    public static string GuessAgent(string path)
+    {
+        var p = path.Replace('\\', '/').ToLowerInvariant();
+        return p switch
+        {
+            _ when p.Contains("/.vscode/", StringComparison.Ordinal) || p.Contains("/code/user/", StringComparison.Ordinal) => "copilot",
+            _ when p.Contains("/.cursor/", StringComparison.Ordinal) => "cursor",
+            _ when p.Contains("/.gemini/", StringComparison.Ordinal) => "gemini",
+            _ when p.Contains("claude_desktop", StringComparison.Ordinal) => "claude-desktop",
+            _ when p.EndsWith("/.mcp.json", StringComparison.Ordinal) || p.EndsWith(".claude.json", StringComparison.Ordinal) => "claude-code",
+            _ when p.Contains("windsurf", StringComparison.Ordinal) => "windsurf",
+            _ => "agent",
+        };
     }
 
     private static JsonObject ServerEntry(McpConfigFormat format, string command, string[] args, string? unspokenHome)
@@ -238,7 +291,7 @@ internal static class McpCommand
             };
         }
 
-        var a = ParsedArgs.Parse(rest, ["--agent"], []);
+        var a = ParsedArgs.Parse(rest, ["--agent"], ["--no-gateway"]);
         var agent = a.Get("--agent") is { } given
             ? AgentName.Normalize(given) ?? throw new UnspokenException("Invalid --agent name.", ExitCode.Usage)
             : AgentName.Normalize(Environment.GetEnvironmentVariable("UNSPOKEN_AGENT"));
@@ -249,7 +302,8 @@ internal static class McpCommand
         using var protocolIn = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
         Terminal.Info($"unspoken MCP server {App.Version} ready (agent: {agent ?? "from client name"}).");
 
-        await new McpServer(ctx.Broker, agent, protocolIn, protocolOut).RunAsync().ConfigureAwait(false);
+        await using var gateway = a.Has("--no-gateway") ? null : new McpGateway(ctx.Broker);
+        await new McpServer(ctx.Broker, agent, protocolIn, protocolOut, gateway: gateway).RunAsync().ConfigureAwait(false);
         return 0;
     }
 

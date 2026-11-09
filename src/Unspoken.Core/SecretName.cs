@@ -30,3 +30,15 @@ public static partial class SecretName
     [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]*$")]
     private static partial Regex EnvRegex();
 }
+
+/// <summary>Downstream MCP server names: become tool prefixes ("github" -> "github__create_issue").</summary>
+public static partial class DownstreamName
+{
+    public static string Validate(string name) =>
+        NameRegex().IsMatch(name) && !name.Contains("--", StringComparison.Ordinal)
+            ? name
+            : throw new UnspokenException("Server names: 1-24 lowercase letters, digits and single dashes (e.g. github, my-db).", ExitCode.Usage);
+
+    [GeneratedRegex("^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$")]
+    private static partial Regex NameRegex();
+}

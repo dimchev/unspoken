@@ -373,6 +373,10 @@ public static partial class HttpBroker
         return Encoding.UTF8.GetString(buffer.ToArray());
     }
 
+    /// <summary>Replaces {{secret:NAME}} placeholders using <paramref name="value"/> (no encoding).</summary>
+    public static string FillPlaceholders(string text, Func<string, string> value) =>
+        PlaceholderRegex().Replace(text, m => value(m.Groups[1].Value));
+
     [GeneratedRegex(@"\{\{secret:([A-Za-z0-9][A-Za-z0-9_.-]{0,63})\}\}")]
     private static partial Regex PlaceholderRegex();
 }

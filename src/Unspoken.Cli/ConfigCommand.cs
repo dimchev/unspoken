@@ -1,0 +1,134 @@
+using System.Security.Cryptography;
+using Unspoken.Core;
+
+namespace Unspoken.Cli;
+
+/// <summary>
+/// 'unspoken config': every setting in one place. Plain settings live in config.json; the human-proof method
+/// and its enrolled key live inside the encrypted vault (so an agent can't swap in its own key).
+/// </summary>
+internal static class ConfigCommand
+{
+    public static int Run(Context ctx, string[] rest)
+    {
+        var sub = rest.Length > 0 ? rest[0].ToLowerInvariant() : "show";
+        return sub switch
+        {
+            "show" or "list" => Show(ctx),
+            "set" when rest.Length == 3 => Set(ctx, rest[1].ToLowerInvariant(), rest[2]),
+            "test" when rest.Length == 2 && rest[1] == "human-proof" => TestProof(ctx),
+            _ => throw new UnspokenException(Usage, ExitCode.Usage),
+        };
+    }
+
+    public static int TestProof(Context ctx)
+    {
+        var dek = HumanGate.Require(ctx, "Testing your human proof");
+        CryptographicOperations.ZeroMemory(dek);
+        Terminal.Info("Verified.");
+        return 0;
+    }
+
+    private static int Show(Context ctx)
+    {
+        var c = ConfigStore.Load(ctx.Paths);
+        Console.WriteLine($"session            {Duration.Format(TimeSpan.FromMinutes(c.SessionMinutes))}");
+        Console.WriteLine($"approval-popup     {(c.ApprovalPopup ? "on" : "off")}");
+        Console.WriteLine($"approval-wait      {Duration.Format(TimeSpan.FromSeconds(c.ApprovalWaitSeconds))}");
+        Console.WriteLine($"approval-duration  {Duration.Format(TimeSpan.FromMinutes(c.ApprovalMinutes))}");
+
+        string proof;
+        try
+        {
+            using var vault = ctx.OpenVault(writable: false);
+            proof = vault.HumanProof.Method;
+        }
+        catch (UnspokenException)
+        {
+            proof = "(unlock to see)";
+        }
+
+        Console.WriteLine($"human-proof        {proof}");
+        Console.WriteLine();
+        Console.WriteLine("Human-proof methods on this machine:");
+        foreach (var (method, title, available) in Presence.Methods())
+        {
+            Console.WriteLine($"  {method,-14} {title}{(available ? "" : "  (not available here)")}");
+        }
+
+        Terminal.Info("Change with: unspoken config set <key> <value>");
+        return 0;
+    }
+
+    private static int Set(Context ctx, string key, string value)
+    {
+        if (key == "human-proof")
+        {
+            return SetHumanProof(ctx, value.ToLowerInvariant());
+        }
+
+        var c = ConfigStore.Load(ctx.Paths);
+        switch (key)
+        {
+            case "session":
+                c.SessionMinutes = (int)Math.Max(1, Duration.Parse(value).TotalMinutes);
+                break;
+            case "approval-popup":
+                c.ApprovalPopup = value.ToLowerInvariant() switch
+                {
+                    "on" or "yes" or "true" => true,
+                    "off" or "no" or "false" => false,
+                    _ => throw new UnspokenException("Use on or off.", ExitCode.Usage),
+                };
+                break;
+            case "approval-wait":
+                c.ApprovalWaitSeconds = (int)Math.Clamp(Duration.Parse(value).TotalSeconds, 5, 600);
+                break;
+            case "approval-duration":
+                c.ApprovalMinutes = (int)Math.Max(1, Duration.Parse(value).TotalMinutes);
+                break;
+            default:
+                throw new UnspokenException(Usage, ExitCode.Usage);
+        }
+
+        ConfigStore.Save(ctx.Paths, c);
+        if (SecretVault.Exists(ctx.Paths))
+        {
+            ctx.Audit.Record("config", ok: true, detail: $"{key}={value}");
+        }
+
+        Terminal.Info($"Saved {key} = {value}.");
+        return 0;
+    }
+
+    private static int SetHumanProof(Context ctx, string method)
+    {
+        // Prove you're human with the CURRENT method first, then enroll the new one (outside the vault lock).
+        var dek = HumanGate.Require(ctx, "Changing how you prove you're human");
+        try
+        {
+            var settings = Presence.Enroll(method);
+            using var vault = SecretVault.Open(ctx.Paths, dek, writable: true);
+            vault.SetHumanProof(settings);
+            vault.Save();
+            ctx.Audit.Record("human-proof", ok: true, detail: method);
+            Terminal.Info($"Human proof is now: {Presence.Title(method)}. The master password always works as a fallback.");
+            return 0;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(dek);
+        }
+    }
+
+    private const string Usage = """
+        Usage:
+          unspoken config                                  Show settings and available human-proof methods
+          unspoken config set session 8h                   Default unlock duration
+          unspoken config set approval-popup on|off        Pop up an approval window when an agent needs approval
+          unspoken config set approval-wait 90s            How long the agent's call waits for that window
+          unspoken config set approval-duration 15m        How long an approval lasts
+          unspoken config set human-proof password|windows-hello|fido2
+          unspoken config test human-proof                 Try your human proof now
+        """;
+}

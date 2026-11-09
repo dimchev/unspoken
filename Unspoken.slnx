@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Unspoken.Core/Unspoken.Core.csproj" />
+    <Project Path="src/Unspoken.Cli/Unspoken.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Unspoken.Tests/Unspoken.Tests.csproj" />
+  </Folder>
+</Solution>

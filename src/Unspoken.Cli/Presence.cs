@@ -1,0 +1,181 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using Unspoken.Core;
+
+namespace Unspoken.Cli;
+
+/// <summary>
+/// FIDO2 security keys on Linux via the libfido2 command-line tools (package 'fido2-tools' / 'libfido2').
+/// All data goes through stdin/stdout; nothing touches the disk. UNTESTED on real hardware so far.
+/// </summary>
+internal static class LinuxFido2
+{
+    public static bool IsAvailable() =>
+        !OperatingSystem.IsWindows() && OnPath("fido2-token") && OnPath("fido2-cred") && OnPath("fido2-assert");
+
+    /// <summary>Registers an ES256 credential; returns (credentialId, SubjectPublicKeyInfo).</summary>
+    public static (byte[] CredentialId, byte[] PublicKey) MakeCredential()
+    {
+        var device = FirstDevice();
+        var clientDataHash = SHA256.HashData(RandomNumberGenerator.GetBytes(32));
+        var input = $"{Convert.ToBase64String(clientDataHash)}\n{WebAuthnVerifier.RpId}\nunspoken\n{Convert.ToBase64String(RandomNumberGenerator.GetBytes(16))}\n";
+
+        Terminal.Info("Touch your security key...");
+        var made = Run("fido2-cred", ["-M", device, "es256"], input);
+        var verified = Run("fido2-cred", ["-V", "es256"], made).Split('\n', StringSplitOptions.TrimEntries);
+
+        // fido2-cred -V prints the credential id (base64) followed by the public key (PEM).
+        var credentialId = Convert.FromBase64String(verified[0]);
+        using var ec = ECDsa.Create();
+        ec.ImportFromPem(string.Join('\n', verified.Skip(1)));
+        return (credentialId, ec.ExportSubjectPublicKeyInfo());
+    }
+
+    /// <summary>Gets an assertion; returns (authenticatorData, signature).</summary>
+    public static (byte[] AuthenticatorData, byte[] Signature) GetAssertion(byte[] credentialId, byte[] clientDataHash)
+    {
+        var device = FirstDevice();
+        var input = $"{Convert.ToBase64String(clientDataHash)}\n{WebAuthnVerifier.RpId}\n{Convert.ToBase64String(credentialId)}\n";
+        Terminal.Info("Touch your security key...");
+        var lines = Run("fido2-assert", ["-G", "-p", device], input).Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (lines.Length < 4)
+        {
+            throw new UnspokenException("Unexpected output from fido2-assert.");
+        }
+
+        // Output: client data hash, rp id, authenticator data, signature.
+        var authData = WebAuthnVerifier.UnwrapCborByteString(Convert.FromBase64String(lines[2]));
+        return (authData, Convert.FromBase64String(lines[3]));
+    }
+
+    private static string FirstDevice()
+    {
+        var list = Run("fido2-token", ["-L"], "");
+        var first = list.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        var colon = first?.IndexOf(": ", StringComparison.Ordinal) ?? -1;
+        return colon > 0 ? first![..colon] : throw new UnspokenException("No security key found. Insert it and try again.", ExitCode.NotFound);
+    }
+
+    private static string Run(string tool, string[] args, string stdin)
+    {
+        var psi = new ProcessStartInfo(tool)
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = false, // PIN / touch prompts go straight to the user's terminal
+        };
+        foreach (var arg in args)
+        {
+            psi.ArgumentList.Add(arg);
+        }
+
+        using var p = Process.Start(psi) ?? throw new UnspokenException($"Could not start {tool}.");
+        p.StandardInput.Write(stdin);
+        p.StandardInput.Close();
+        var output = p.StandardOutput.ReadToEndAsync();
+        if (!p.WaitForExit(TimeSpan.FromSeconds(120)))
+        {
+            p.Kill(entireProcessTree: true);
+            throw new UnspokenException("Timed out waiting for the security key.");
+        }
+
+        return p.ExitCode == 0 ? output.Result : throw new UnspokenException($"{tool} failed (exit {p.ExitCode}).");
+    }
+
+    private static bool OnPath(string tool) =>
+        (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+        .Any(dir => File.Exists(Path.Combine(dir, tool)));
+}
+
+/// <summary>Enrollment and verification for every human-proof method.</summary>
+internal static class Presence
+{
+    public static IReadOnlyList<(string Method, string Title, bool Available)> Methods() =>
+    [
+        (HumanProofSettings.Password, "Master password (works everywhere)", true),
+        (HumanProofSettings.WindowsHello, "Windows Hello (fingerprint, face or PIN)", WindowsWebAuthn.IsHelloAvailable()),
+        (HumanProofSettings.Fido2, "Security key (FIDO2, e.g. YubiKey)", WindowsWebAuthn.IsApiAvailable() || LinuxFido2.IsAvailable()),
+    ];
+
+    public static string Title(string method) => Methods().FirstOrDefault(m => m.Method == method).Title ?? method;
+
+    /// <summary>Registers a new credential for <paramref name="method"/> and proves it works once.</summary>
+    public static HumanProofSettings Enroll(string method)
+    {
+        if (method == HumanProofSettings.Password)
+        {
+            return new HumanProofSettings();
+        }
+
+        var entry = Methods().FirstOrDefault(m => m.Method == method);
+        if (entry.Method is null)
+        {
+            throw new UnspokenException("Unknown method. Use password, windows-hello or fido2.", ExitCode.Usage);
+        }
+
+        if (!entry.Available)
+        {
+            throw new UnspokenException($"{entry.Title} is not available on this machine.", ExitCode.NotFound);
+        }
+
+        HumanProofSettings settings;
+        if (OperatingSystem.IsWindows())
+        {
+            var json = WebAuthnVerifier.ClientDataJson("webauthn.create", RandomNumberGenerator.GetBytes(32));
+            Terminal.Info($"Registering {entry.Title}. Follow the Windows prompt...");
+            var (credentialId, authData) = WindowsWebAuthn.MakeCredential(method == HumanProofSettings.WindowsHello, json);
+            var parsed = WebAuthnVerifier.ParseAuthenticatorData(authData);
+            var (algorithm, publicKey) = WebAuthnVerifier.CoseToPublicKey(
+                parsed.CosePublicKey ?? throw new UnspokenException("The authenticator returned no public key."));
+            settings = new HumanProofSettings
+            {
+                Method = method, CredentialId = credentialId, PublicKey = publicKey, Algorithm = algorithm, Platform = "windows",
+                Enrolled = DateTimeOffset.UtcNow,
+            };
+        }
+        else
+        {
+            var (credentialId, publicKey) = LinuxFido2.MakeCredential();
+            settings = new HumanProofSettings
+            {
+                Method = method, CredentialId = credentialId, PublicKey = publicKey, Algorithm = "ES256", Platform = "linux",
+                Enrolled = DateTimeOffset.UtcNow,
+            };
+        }
+
+        Terminal.Info("Registered. Now confirm once to make sure it works...");
+        if (!Verify(settings, "Test"))
+        {
+            throw new UnspokenException("Verification after registration failed; keeping the previous method.");
+        }
+
+        return settings;
+    }
+
+    /// <summary>Runs a fresh challenge through the enrolled authenticator and verifies the signature.</summary>
+    public static bool Verify(HumanProofSettings settings, string action)
+    {
+        if (settings.CredentialId is null || settings.PublicKey is null || settings.Algorithm is null)
+        {
+            return false;
+        }
+
+        var currentPlatform = OperatingSystem.IsWindows() ? "windows" : "linux";
+        if (settings.Platform != currentPlatform)
+        {
+            throw new UnspokenException($"The enrolled {Title(settings.Method)} was registered on {settings.Platform}.");
+        }
+
+        var requireUv = settings.Method == HumanProofSettings.WindowsHello;
+        var json = WebAuthnVerifier.ClientDataJson("webauthn.get", RandomNumberGenerator.GetBytes(32));
+        var clientDataHash = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json));
+        Terminal.Info($"{action}: confirm with {Title(settings.Method)}...");
+
+        var (authData, signature) = OperatingSystem.IsWindows()
+            ? WindowsWebAuthn.GetAssertion(settings.Method == HumanProofSettings.WindowsHello, settings.CredentialId, json)
+            : LinuxFido2.GetAssertion(settings.CredentialId, clientDataHash);
+
+        return WebAuthnVerifier.VerifyAssertion(settings.Algorithm, settings.PublicKey, authData, clientDataHash, signature, requireUv);
+    }
+}

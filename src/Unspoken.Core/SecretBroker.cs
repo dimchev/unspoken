@@ -1,0 +1,230 @@
+using System.Security.Cryptography;
+using System.Text;
+
+namespace Unspoken.Core;
+
+/// <summary>
+/// Agent identity is a label (from MCP config '--agent', UNSPOKEN_AGENT, or the MCP client name).
+/// It is self-declared: policies are guardrails against mistakes and prompt injection, not authentication.
+/// </summary>
+public static class AgentName
+{
+    public const string Default = "default";
+
+    public static string FromEnvironment() => Normalize(Environment.GetEnvironmentVariable("UNSPOKEN_AGENT")) ?? Default;
+
+    /// <summary>"Visual Studio Code" -> "visual-studio-code". Returns null for empty input.</summary>
+    public static string? Normalize(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var sb = new StringBuilder();
+        foreach (var c in raw.Trim().ToLowerInvariant())
+        {
+            sb.Append(char.IsAsciiLetterOrDigit(c) || c is '_' or '.' ? c : '-');
+        }
+
+        var result = sb.ToString().Trim('-');
+        return result.Length == 0 ? null : result[..Math.Min(result.Length, 40)];
+    }
+}
+
+public static class SecretGenerator
+{
+    public const string Alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    public const string Symbols = Alnum + "!#$%&*+-=?@^_";
+    public const string Hex = "0123456789abcdef";
+
+    public static string Generate(int length, string charset)
+    {
+        if (length is < 8 or > 512)
+        {
+            throw new UnspokenException("Length must be between 8 and 512.", ExitCode.Usage);
+        }
+
+        var chars = charset switch
+        {
+            "alnum" => Alnum,
+            "symbols" => Symbols,
+            "hex" => Hex,
+            _ => throw new UnspokenException($"Unknown charset '{charset}'. Use alnum, symbols or hex.", ExitCode.Usage),
+        };
+        return RandomNumberGenerator.GetString(chars, length);
+    }
+}
+
+public sealed record EnvBinding(string EnvVar, string Secret);
+
+public sealed record PreparedRun(
+    IReadOnlyDictionary<string, string> Environment,
+    IReadOnlyList<KeyValuePair<string, string>> Redactions,
+    IReadOnlyList<string> Secrets);
+
+/// <summary>
+/// The single place where agent requests are checked against policy, so the shell and MCP paths
+/// enforce exactly the same rules.
+/// </summary>
+public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, AuditLog audit)
+{
+    public UnspokenPaths Paths { get; } = paths;
+    public SessionStore Session { get; } = session;
+    public AuditLog Audit { get; } = audit;
+
+    public void RequireVault()
+    {
+        if (!SecretVault.Exists(Paths))
+        {
+            throw new UnspokenException("No vault yet. A human should run 'unspoken setup' in their own terminal.", ExitCode.Locked);
+        }
+    }
+
+    public SecretVault OpenVault(bool writable)
+    {
+        RequireVault();
+        var dek = Session.TryLoad(out _)
+                  ?? throw new UnspokenException(
+                      "The vault is locked. Ask the user to run 'unspoken unlock' in their own terminal.", ExitCode.Locked);
+        try
+        {
+            return SecretVault.Open(Paths, dek, writable);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(dek);
+        }
+    }
+
+    public StatusInfo GetStatus(string version)
+    {
+        var initialized = SecretVault.Exists(Paths);
+        if (initialized && Session.TryLoad(out var expires) is { } dek)
+        {
+            try
+            {
+                using var vault = SecretVault.Open(Paths, dek, writable: false);
+                return new StatusInfo("unspoken", version, true, true, expires, vault.Count, Paths.DataDir, Paths.SessionProtection);
+            }
+            catch (UnspokenException)
+            {
+                // Stale session for a different vault: report as locked.
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(dek);
+            }
+        }
+
+        return new StatusInfo("unspoken", version, initialized, false, null, null, Paths.DataDir, Paths.SessionProtection);
+    }
+
+    /// <summary>Resolves, policy-checks and audits a run. Throws Denied / ApprovalRequired / NotFound / Locked.</summary>
+    public PreparedRun PrepareRun(string agent, IEnumerable<EnvBinding> bindings, IEnumerable<string> tags, string command)
+    {
+        var resolved = new Dictionary<string, string>(StringComparer.Ordinal); // env var -> secret name
+        List<KeyValuePair<string, string>> redactions;
+        var env = new Dictionary<string, string>(StringComparer.Ordinal);
+        AccessResult access;
+
+        using (var vault = OpenVault(writable: false))
+        {
+            foreach (var b in bindings)
+            {
+                if (!SecretName.IsValidEnvVar(b.EnvVar))
+                {
+                    throw new UnspokenException($"'{b.EnvVar}' is not a valid environment variable name.", ExitCode.Usage);
+                }
+
+                SecretName.Validate(b.Secret);
+                if (!vault.Contains(b.Secret))
+                {
+                    throw new UnspokenException(
+                        $"Secret '{b.Secret}' not found. Ask the user to add it with 'unspoken set {b.Secret}' in their own terminal.",
+                        ExitCode.NotFound);
+                }
+
+                resolved[b.EnvVar] = b.Secret;
+            }
+
+            foreach (var tag in tags)
+            {
+                foreach (var info in vault.List(tag).Where(i => vault.IsVisibleTo(agent, i.Name)))
+                {
+                    var envVar = SecretName.ToEnvVar(info.Name);
+                    if (!SecretName.IsValidEnvVar(envVar))
+                    {
+                        throw new UnspokenException(
+                            $"Secret '{info.Name}' can't become an env var name; bind it explicitly ({{\"NAME\": \"{info.Name}\"}}).",
+                            ExitCode.Usage);
+                    }
+
+                    resolved.TryAdd(envVar, info.Name);
+                }
+            }
+
+            var secrets = resolved.Values.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            access = vault.Evaluate(agent, secrets);
+            if (access.Decision == AccessDecision.Denied)
+            {
+                Audit.Record("run", ok: false, secret: string.Join(",", secrets), detail: $"denied cmd={command}", agent: agent);
+                throw new UnspokenException(access.Reason!, ExitCode.Denied);
+            }
+
+            foreach (var (envVar, secret) in resolved)
+            {
+                env[envVar] = vault.GetValueForInjection(secret);
+            }
+
+            // Mask every vault secret, not only the injected ones (e.g. a value still sitting in a stray file).
+            redactions = vault.AllValuesForRedaction().ToList();
+        }
+
+        if (access.Decision == AccessDecision.NeedsApproval)
+        {
+            string id;
+            using (var vault = OpenVault(writable: true))
+            {
+                id = vault.CreateRequest(agent, access.NeedsApprovalFor, command);
+                vault.Save();
+            }
+
+            var names = string.Join(", ", access.NeedsApprovalFor);
+            Audit.Record("request", ok: true, secret: names, detail: $"id={id} cmd={command}", agent: agent);
+            throw new ApprovalRequiredException(
+                $"Human approval required for: {names}. Ask the user to run 'unspoken approve {id}' in their own terminal, then retry.",
+                id, access.NeedsApprovalFor);
+        }
+
+        var used = resolved.Values.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        Audit.Record("run", ok: true, secret: used.Count > 0 ? string.Join(",", used) : null, detail: $"cmd={command}", agent: agent);
+        return new PreparedRun(env, redactions, used);
+    }
+
+    /// <summary>Creates a new random secret. Agents can never overwrite an existing one.</summary>
+    public SecretInfo Generate(string agent, string name, int length, string charset, IReadOnlyList<string> tags,
+        string? description, bool sensitive)
+    {
+        SecretName.Validate(name);
+        var value = SecretGenerator.Generate(length, charset);
+        using var vault = OpenVault(writable: true);
+        if (vault.Contains(name))
+        {
+            throw new UnspokenException(
+                $"Secret '{name}' already exists and agents can't overwrite secrets. The user can replace it with 'unspoken set {name} --force'.",
+                ExitCode.Usage);
+        }
+
+        if (!vault.EffectivePolicy(agent).CanCreate)
+        {
+            Audit.Record("set", ok: false, secret: name, detail: "denied: policy forbids creating", agent: agent);
+            throw new UnspokenException($"Policy for agent '{agent}' does not allow creating secrets.", ExitCode.Denied);
+        }
+
+        vault.Set(name, value, tags.Count > 0 ? tags : null, description, generated: true, sensitive: sensitive);
+        vault.Save();
+        Audit.Record("set", ok: true, secret: name, detail: "generated", agent: agent);
+        return vault.Find(name)!;
+    }
+}

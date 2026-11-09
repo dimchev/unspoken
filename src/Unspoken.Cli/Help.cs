@@ -27,7 +27,7 @@ internal static class Help
 
             Settings:
               config                                          Show settings and human-proof methods
-              config set human-proof password|windows-hello|fido2
+              config set human-proof password|fido2           fido2 = physical security key (no face recognition)
               config set approval-popup on|off | approval-wait 90s | approval-duration 15m | session 8h
               verify                                          Test your human proof
 

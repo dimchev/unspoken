@@ -40,7 +40,6 @@ internal sealed class VaultPayload
 public sealed class HumanProofSettings
 {
     public const string Password = "password";
-    public const string WindowsHello = "windows-hello";
     public const string Fido2 = "fido2";
 
     public string Method { get; set; } = Password;

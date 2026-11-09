@@ -161,7 +161,23 @@ public class WebAuthnTests
 
         // Proves the native imports bind (no UI is shown).
         Assert.True(WindowsWebAuthn.ApiVersion() >= 1);
-        _ = WindowsWebAuthn.IsHelloAvailable();
+    }
+
+    [Theory]
+    [InlineData("windows-hello")]
+    [InlineData("face")]
+    public void Face_capable_methods_are_refused(string method)
+    {
+        var ex = Assert.Throws<UnspokenException>(() => Presence.Enroll(method));
+        Assert.Contains("face recognition", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(Presence.Methods(), m => m.Method.Contains("hello", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Only_fido2_settings_are_ever_verified()
+    {
+        // A vault carrying a legacy/unknown method must fall back to the password, never "pass".
+        Assert.False(Presence.Verify(new HumanProofSettings { Method = "windows-hello", CredentialId = [1], PublicKey = [1], Algorithm = "ES256" }, "x"));
     }
 }
 

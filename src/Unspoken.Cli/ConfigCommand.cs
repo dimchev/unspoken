@@ -103,6 +103,11 @@ internal static class ConfigCommand
 
     private static int SetHumanProof(Context ctx, string method)
     {
+        if (!Presence.Methods().Any(m => m.Method == method))
+        {
+            Presence.Enroll(method); // throws the specific reason (e.g. no face recognition) without touching the vault
+        }
+
         // Prove you're human with the CURRENT method first, then enroll the new one (outside the vault lock).
         var dek = HumanGate.Require(ctx, "Changing how you prove you're human");
         try
@@ -128,7 +133,7 @@ internal static class ConfigCommand
           unspoken config set approval-popup on|off        Pop up an approval window when an agent needs approval
           unspoken config set approval-wait 90s            How long the agent's call waits for that window
           unspoken config set approval-duration 15m        How long an approval lasts
-          unspoken config set human-proof password|windows-hello|fido2
+          unspoken config set human-proof password|fido2   fido2 = physical security key (USB/NFC/BLE)
           unspoken config test human-proof                 Try your human proof now
         """;
 }

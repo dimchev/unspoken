@@ -55,47 +55,48 @@ No command prints a value to the terminal you call it from. Your agent might be 
 
 | Command | How it protects you |
 |---|---|
-| `unspoken peek <name>` | Opens a **separate private window**. You prove you're human there (password, Hello or key) and see the value there, for 20s or until a keypress, then the window is cleared. Your agent's terminal only sees "opened a private window". |
+| `unspoken peek <name>` | Opens a **separate private window**. You prove you're human there (password or security key) and see the value there, for 20s or until a keypress, then the window is cleared. Your agent's terminal only sees "opened a private window". |
 | `unspoken peek <name> --copy` | Human proof, then a clipboard copy that is **excluded from Windows clipboard history and cloud sync** and **auto-cleared** after 20s, only if you haven't copied something else since. Linux: single-paste (`wl-copy --paste-once` / `xclip -loops 1`). |
 | `unspoken check <name>` | "Is it this value?" Type your guess hidden; it answers *match* or *no match* and reveals nothing. |
 | `unspoken peek <name> --here` | Shows the value in the current terminal, after an explicit warning. Only for terminals no agent can read. |
 
 Why ask for **human proof** and not just "the vault is unlocked"? Agents can use an unlocked vault, but they can't
-type your master password, put a finger on your fingerprint reader, or touch your security key.
+type your master password or physically touch your security key.
 
-## Human proof: password, Windows Hello or security key
+## Human proof: master password or physical security key
 
 Everything that loosens security asks you to prove you're human: approving, viewing, replacing or deleting secrets,
 and changing policies. Pick the method in the wizard, or later:
 
 ```bash
-unspoken config                                   # shows the current method and what this machine supports
-unspoken config set human-proof windows-hello     # fingerprint, face or PIN
-unspoken config set human-proof fido2             # security key (YubiKey, SoloKey, ...)
+unspoken config                          # shows the current method and what this machine supports
+unspoken config set human-proof fido2    # physical security key (YubiKey, SoloKey, ...)
 unspoken config set human-proof password
-unspoken verify                                   # try it
+unspoken verify                          # try it
 ```
 
 | Method | Windows | Linux |
 |---|---|---|
 | `password` | yes | yes |
-| `windows-hello` | `webauthn.dll` platform authenticator, user verification required | — |
-| `fido2` | `webauthn.dll`, roaming authenticator (touch, plus PIN if set) | libfido2 tools (`fido2-token`, `fido2-cred`, `fido2-assert`) |
+| `fido2` | `webauthn.dll`, **physical keys only** (USB, NFC, BLE): touch, plus PIN if set | libfido2 tools (`fido2-token`, `fido2-cred`, `fido2-assert`) |
 
-How it works: enrolment registers a WebAuthn credential for the relying party `unspoken.local`. Its public key is stored
-**inside the encrypted vault**, so an agent can't swap in a key of its own. Each check signs a fresh random challenge,
-and Unspoken verifies the signature itself (ES256 or RS256), plus the relying party and the user-present /
-user-verified flags. The master password always works as a fallback. Hello and security keys prove you're present
-while the vault is unlocked. Unlocking itself always needs the master password, because the password is what decrypts
-the vault.
+**No face recognition, by design.** It can pass without any deliberate action, for example while you're simply looking
+at the screen when an agent triggers a check. So:
 
-> Tip: prefer fingerprint, PIN or a security-key **touch** over Windows Hello **face**. Face recognition can pass
-> passively while you're looking at the screen. The approval pop-up below mitigates this, because you must press **A**
-> in a window the agent can't type into.
+- Windows Hello is not offered: Windows doesn't let an app exclude face recognition.
+- At enrolment, keys registered via a phone (hybrid, which may use Face ID) or this PC's built-in authenticator are
+  refused. Only USB, NFC and Bluetooth security keys are accepted.
+
+How it works: enrolment registers a WebAuthn credential on the key for the relying party `unspoken.local`. Its public
+key is stored **inside the encrypted vault**, so an agent can't swap in a key of its own. Each check signs a fresh random
+challenge, and Unspoken verifies the signature itself (ES256 or RS256), plus the relying party and the user-present
+flag. The credential lives on the key, so only that key can answer. The master password always works as a fallback.
+The key proves you're present while the vault is unlocked. Unlocking itself always needs the master password, because
+the password is what decrypts the vault.
 
 ## Agent policies and approvals
 
-Everything that **loosens** security needs **human proof** (password, Windows Hello or security key), so a prompt-injected agent can't grant itself access.
+Everything that **loosens** security needs **human proof** (master password or physical security key), so a prompt-injected agent can't grant itself access.
 Tightening is always cheap.
 
 ```bash
@@ -117,7 +118,7 @@ When an agent needs a sensitive secret, an **approval window pops up** (on by de
 └────────────────────────────────────────────────────────┘
 ```
 
-Press **A**, prove you're human (Hello / key / password), and the agent's waiting call **continues by itself**. It
+Press **A**, prove you're human (key touch or password), and the agent's waiting call **continues by itself**. It
 doesn't have to stop and ask you. The window is a separate console, so the agent can neither read it nor type into it.
 Without a desktop session (SSH, CI), or with `config set approval-popup off`, the agent gets an error telling it what
 to ask you:
@@ -137,7 +138,7 @@ unspoken config set session 8h               # default unlock duration
 unspoken config set approval-popup on|off
 unspoken config set approval-wait 90s        # how long an agent's call waits for the pop-up
 unspoken config set approval-duration 15m    # how long an approval lasts
-unspoken config set human-proof windows-hello
+unspoken config set human-proof fido2
 ```
 
 Plain settings live in `config.json`. The human-proof method and its key live in the encrypted vault.
@@ -213,15 +214,15 @@ dotnet publish src/Unspoken.Cli -c Release -r linux-x64 --self-contained -p:Publ
 
 ## Status and roadmap
 
-**0.4.0 preview.** Not independently audited. Windows is tested. **Linux builds but has not been run yet.**
-Windows Hello and FIDO2 enrolment/verification against **real** authenticators has not been run yet: the verifier is
-tested with real signatures from software authenticators, and the native API binding is tested, but no fingerprint or
-key has been touched. See [docs/HANDOFF.md](docs/HANDOFF.md).
+**0.4.1 preview.** Not independently audited. Windows is tested. **Linux builds but has not been run yet.**
+FIDO2 enrolment/verification against a **real** security key has not been run yet: the verifier is
+tested with real signatures from software authenticators, and the native API binding is tested, but no key has been
+touched. See [docs/HANDOFF.md](docs/HANDOFF.md).
 
 Next:
 
 - **Linux verification** (sessions in `$XDG_RUNTIME_DIR`, file modes, `peek` window via terminal emulators, clipboard tools).
-- **Hands-on verification** of Windows Hello, FIDO2 keys and the approval pop-up on real hardware.
+- **Hands-on verification** of FIDO2 keys and the approval pop-up on real hardware.
 - **PTY passthrough** for `run`, so interactive programs work.
 - Unlock with a security key (FIDO2 hmac-secret / PRF) instead of the password. Linux kernel keyring for sessions.
 - Native AOT builds, signed releases, `winget` / `apt` packages.

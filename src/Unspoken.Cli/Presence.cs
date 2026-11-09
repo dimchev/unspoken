@@ -94,8 +94,8 @@ internal static class Presence
     public static IReadOnlyList<(string Method, string Title, bool Available)> Methods() =>
     [
         (HumanProofSettings.Password, "Master password (works everywhere)", true),
-        (HumanProofSettings.WindowsHello, "Windows Hello (fingerprint, face or PIN)", WindowsWebAuthn.IsHelloAvailable()),
-        (HumanProofSettings.Fido2, "Security key (FIDO2, e.g. YubiKey)", WindowsWebAuthn.IsApiAvailable() || LinuxFido2.IsAvailable()),
+        (HumanProofSettings.Fido2, "Physical security key (FIDO2, e.g. YubiKey: touch, plus PIN if set)",
+            WindowsWebAuthn.IsApiAvailable() || LinuxFido2.IsAvailable()),
     ];
 
     public static string Title(string method) => Methods().FirstOrDefault(m => m.Method == method).Title ?? method;
@@ -108,10 +108,18 @@ internal static class Presence
             return new HumanProofSettings();
         }
 
+        if (method is "windows-hello" or "hello" or "face")
+        {
+            throw new UnspokenException(
+                "Windows Hello is not supported: Windows can't be told to exclude face recognition, which can pass without any " +
+                "deliberate action. Use a physical security key (fido2) or the master password.",
+                ExitCode.Usage);
+        }
+
         var entry = Methods().FirstOrDefault(m => m.Method == method);
         if (entry.Method is null)
         {
-            throw new UnspokenException("Unknown method. Use password, windows-hello or fido2.", ExitCode.Usage);
+            throw new UnspokenException("Unknown method. Use password or fido2.", ExitCode.Usage);
         }
 
         if (!entry.Available)
@@ -123,8 +131,8 @@ internal static class Presence
         if (OperatingSystem.IsWindows())
         {
             var json = WebAuthnVerifier.ClientDataJson("webauthn.create", RandomNumberGenerator.GetBytes(32));
-            Terminal.Info($"Registering {entry.Title}. Follow the Windows prompt...");
-            var (credentialId, authData) = WindowsWebAuthn.MakeCredential(method == HumanProofSettings.WindowsHello, json);
+            Terminal.Info("Registering your security key. In the Windows prompt choose 'Security key' (not a phone), then touch the key...");
+            var (credentialId, authData) = WindowsWebAuthn.MakeCredential(json);
             var parsed = WebAuthnVerifier.ParseAuthenticatorData(authData);
             var (algorithm, publicKey) = WebAuthnVerifier.CoseToPublicKey(
                 parsed.CosePublicKey ?? throw new UnspokenException("The authenticator returned no public key."));
@@ -153,10 +161,11 @@ internal static class Presence
         return settings;
     }
 
-    /// <summary>Runs a fresh challenge through the enrolled authenticator and verifies the signature.</summary>
+    /// <summary>Runs a fresh challenge through the enrolled security key and verifies the signature.</summary>
     public static bool Verify(HumanProofSettings settings, string action)
     {
-        if (settings.CredentialId is null || settings.PublicKey is null || settings.Algorithm is null)
+        if (settings.Method != HumanProofSettings.Fido2 || settings.CredentialId is null || settings.PublicKey is null
+            || settings.Algorithm is null)
         {
             return false;
         }
@@ -167,15 +176,15 @@ internal static class Presence
             throw new UnspokenException($"The enrolled {Title(settings.Method)} was registered on {settings.Platform}.");
         }
 
-        var requireUv = settings.Method == HumanProofSettings.WindowsHello;
         var json = WebAuthnVerifier.ClientDataJson("webauthn.get", RandomNumberGenerator.GetBytes(32));
         var clientDataHash = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json));
-        Terminal.Info($"{action}: confirm with {Title(settings.Method)}...");
+        Terminal.Info($"{action}: touch your security key...");
 
         var (authData, signature) = OperatingSystem.IsWindows()
-            ? WindowsWebAuthn.GetAssertion(settings.Method == HumanProofSettings.WindowsHello, settings.CredentialId, json)
+            ? WindowsWebAuthn.GetAssertion(settings.CredentialId, json)
             : LinuxFido2.GetAssertion(settings.CredentialId, clientDataHash);
 
-        return WebAuthnVerifier.VerifyAssertion(settings.Algorithm, settings.PublicKey, authData, clientDataHash, signature, requireUv);
+        return WebAuthnVerifier.VerifyAssertion(settings.Algorithm, settings.PublicKey, authData, clientDataHash, signature,
+            requireUserVerification: false);
     }
 }

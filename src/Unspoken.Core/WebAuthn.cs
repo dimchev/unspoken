@@ -107,7 +107,7 @@ public sealed record AuthenticatorData(byte[] RpIdHash, byte Flags, uint SignCou
 
 /// <summary>
 /// Verifies WebAuthn / FIDO2 registrations and assertions (ES256 and RS256) without third-party libraries.
-/// Used to prove a human touched a security key or passed Windows Hello.
+/// Used to prove a human touched a physical security key.
 /// </summary>
 public static class WebAuthnVerifier
 {

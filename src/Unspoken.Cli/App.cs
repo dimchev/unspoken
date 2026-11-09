@@ -42,7 +42,7 @@ internal static class HumanGate
         ctx.RequireVault();
         Terminal.RequireInteractive(action);
 
-        // Windows Hello / security key need the vault unlocked (they prove presence; the session supplies the key).
+        // A security key proves presence while the vault is unlocked; the session supplies the key.
         if (ctx.Session.TryLoad(out _) is { } sessionKey)
         {
             HumanProofSettings proof;
@@ -51,7 +51,7 @@ internal static class HumanGate
                 proof = vault.HumanProof;
             }
 
-            if (proof.Method != HumanProofSettings.Password)
+            if (proof.Method == HumanProofSettings.Fido2)
             {
                 try
                 {

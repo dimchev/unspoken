@@ -152,7 +152,7 @@ internal static class Wizard
             return;
         }
 
-        var preferred = methods.FindIndex(m => m.Method == HumanProofSettings.WindowsHello);
+        var preferred = methods.FindIndex(m => m.Method == HumanProofSettings.Fido2);
         var choice = Terminal.Choose("", methods.Select(m => m.Title).ToArray(), defaultIndex: Math.Max(0, preferred));
         var method = methods[choice].Method;
         if (method == HumanProofSettings.Password)

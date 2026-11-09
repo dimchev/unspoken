@@ -6,14 +6,12 @@ using Unspoken.Core;
 namespace Unspoken.Cli;
 
 /// <summary>
-/// Windows WebAuthn API (webauthn.dll, Windows 10 1903+): one native API for both Windows Hello (platform
-/// authenticator) and FIDO2 security keys (cross-platform). Struct layouts follow webauthn.h, version-1 structs.
+/// Windows WebAuthn API (webauthn.dll, Windows 10 1903+) for FIDO2 security keys. Restricted to physical keys:
+/// Windows Hello and phones are refused because they may use face recognition. Struct layouts follow webauthn.h.
 /// </summary>
 internal static unsafe partial class WindowsWebAuthn
 {
-    private const uint AttachmentPlatform = 1;
     private const uint AttachmentCrossPlatform = 2;
-    private const uint UvRequired = 1;
     private const uint UvPreferred = 2;
     private const uint AttestationNone = 1;
     private const int Es256 = -7;
@@ -21,6 +19,13 @@ internal static unsafe partial class WindowsWebAuthn
     private const uint TimeoutMs = 120_000;
     private const int UserCancelled = unchecked((int)0x800704C7);
     private const int NteUserCancelled = unchecked((int)0x80090036);
+
+    // WEBAUTHN_CTAP_TRANSPORT_*: only physical keys are accepted. Hybrid = a phone (may use Face ID),
+    // Internal = Windows Hello on this PC (may use face recognition).
+    private const uint TransportUsb = 0x1;
+    private const uint TransportNfc = 0x2;
+    private const uint TransportBle = 0x4;
+    private const uint PhysicalKeyTransports = TransportUsb | TransportNfc | TransportBle;
 
     public static bool IsApiAvailable()
     {
@@ -39,20 +44,10 @@ internal static unsafe partial class WindowsWebAuthn
         }
     }
 
-    public static bool IsHelloAvailable()
-    {
-        if (!IsApiAvailable())
-        {
-            return false;
-        }
-
-        return WebAuthNIsUserVerifyingPlatformAuthenticatorAvailable(out var available) == 0 && available != 0;
-    }
-
     public static uint ApiVersion() => IsApiAvailable() ? WebAuthNGetApiVersionNumber() : 0;
 
-    /// <summary>Registers a credential; returns (credentialId, authenticatorData).</summary>
-    public static (byte[] CredentialId, byte[] AuthenticatorData) MakeCredential(bool platform, string clientDataJson)
+    /// <summary>Registers a credential on a physical security key; returns (credentialId, authenticatorData).</summary>
+    public static (byte[] CredentialId, byte[] AuthenticatorData) MakeCredential(string clientDataJson)
     {
         var strings = new List<nint>();
         nint Str(string s)
@@ -85,8 +80,8 @@ internal static unsafe partial class WindowsWebAuthn
                 {
                     Version = 1,
                     TimeoutMs = TimeoutMs,
-                    Attachment = platform ? AttachmentPlatform : AttachmentCrossPlatform,
-                    UserVerification = platform ? UvRequired : UvPreferred,
+                    Attachment = AttachmentCrossPlatform,
+                    UserVerification = UvPreferred,
                     Attestation = AttestationNone,
                 };
 
@@ -96,6 +91,20 @@ internal static unsafe partial class WindowsWebAuthn
                 try
                 {
                     var att = (CredentialAttestation*)result;
+
+                    // dwUsedTransport exists from struct version 3 (Windows 10 2004+). Refuse anything but a physical key.
+                    if (att->Version >= 3 && (att->UsedTransport & ~PhysicalKeyTransports) != 0)
+                    {
+                        throw new UnspokenException(
+                            "Only a physical security key (USB, NFC or Bluetooth) is accepted, not a phone or this PC's Windows Hello " +
+                            "(both may use face recognition).");
+                    }
+
+                    if (att->Version < 3)
+                    {
+                        Terminal.Warn("This Windows version can't report which authenticator was used; make sure you used a physical key.");
+                    }
+
                     return (Copy(att->PbCredentialId, att->CbCredentialId), Copy(att->PbAuthData, att->CbAuthData));
                 }
                 finally
@@ -110,8 +119,8 @@ internal static unsafe partial class WindowsWebAuthn
         }
     }
 
-    /// <summary>Gets an assertion for the given credential; returns (authenticatorData, signature).</summary>
-    public static (byte[] AuthenticatorData, byte[] Signature) GetAssertion(bool platform, byte[] credentialId, string clientDataJson)
+    /// <summary>Gets an assertion for the enrolled key credential; returns (authenticatorData, signature).</summary>
+    public static (byte[] AuthenticatorData, byte[] Signature) GetAssertion(byte[] credentialId, string clientDataJson)
     {
         var rpId = Marshal.StringToHGlobalUni(WebAuthnVerifier.RpId);
         var publicKey = Marshal.StringToHGlobalUni("public-key");
@@ -129,8 +138,8 @@ internal static unsafe partial class WindowsWebAuthn
                     Version = 1,
                     TimeoutMs = TimeoutMs,
                     AllowList = new Credentials { Count = 1, Items = (nint)(&credential) },
-                    Attachment = platform ? AttachmentPlatform : AttachmentCrossPlatform,
-                    UserVerification = platform ? UvRequired : UvPreferred,
+                    Attachment = AttachmentCrossPlatform,
+                    UserVerification = UvPreferred,
                 };
 
                 nint result;
@@ -295,6 +304,12 @@ internal static unsafe partial class WindowsWebAuthn
         public nint PbAttestationObject;
         public uint CbCredentialId;
         public nint PbCredentialId;
+
+        // Version 2+
+        public Extensions Extensions;
+
+        // Version 3+
+        public uint UsedTransport;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -312,9 +327,6 @@ internal static unsafe partial class WindowsWebAuthn
 
     [LibraryImport("webauthn.dll")]
     private static partial uint WebAuthNGetApiVersionNumber();
-
-    [LibraryImport("webauthn.dll")]
-    private static partial int WebAuthNIsUserVerifyingPlatformAuthenticatorAvailable(out int available);
 
     [LibraryImport("webauthn.dll")]
     private static partial int WebAuthNAuthenticatorMakeCredential(nint hWnd, RpEntity* rp, UserEntity* user, CoseParams* parameters,

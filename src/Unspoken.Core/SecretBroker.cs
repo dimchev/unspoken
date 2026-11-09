@@ -127,10 +127,6 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
     public PreparedRun PrepareRun(string agent, IEnumerable<EnvBinding> bindings, IEnumerable<string> tags, string command)
     {
         var resolved = new Dictionary<string, string>(StringComparer.Ordinal); // env var -> secret name
-        List<KeyValuePair<string, string>> redactions;
-        var env = new Dictionary<string, string>(StringComparer.Ordinal);
-        AccessResult access;
-
         using (var vault = OpenVault(writable: false))
         {
             foreach (var b in bindings)
@@ -140,15 +136,7 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
                     throw new UnspokenException($"'{b.EnvVar}' is not a valid environment variable name.", ExitCode.Usage);
                 }
 
-                SecretName.Validate(b.Secret);
-                if (!vault.Contains(b.Secret))
-                {
-                    throw new UnspokenException(
-                        $"Secret '{b.Secret}' not found. Ask the user to add it with 'unspoken set {b.Secret}' in their own terminal.",
-                        ExitCode.NotFound);
-                }
-
-                resolved[b.EnvVar] = b.Secret;
+                resolved[b.EnvVar] = SecretName.Validate(b.Secret);
             }
 
             foreach (var tag in tags)
@@ -166,25 +154,66 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
                     resolved.TryAdd(envVar, info.Name);
                 }
             }
+        }
 
-            var secrets = resolved.Values.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var prepared = PrepareSecrets(agent, resolved.Values.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), "run", command,
+            $"cmd={command}");
+        var env = resolved.ToDictionary(kv => kv.Key, kv => prepared.Environment[kv.Value], StringComparer.Ordinal);
+        return new PreparedRun(env, prepared.Redactions, prepared.Secrets);
+    }
+
+    /// <summary>
+    /// The shared authorization path for every way an agent uses secrets (run, HTTP, ...): existence, extra checks
+    /// (e.g. host binding), policy, approvals, value resolution, redaction list and audit.
+    /// Returns values keyed by secret name.
+    /// </summary>
+    public PreparedRun PrepareSecrets(string agent, IReadOnlyList<string> secrets, string action, string label, string detail,
+        Action<SecretVault>? check = null)
+    {
+        List<KeyValuePair<string, string>> redactions;
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        AccessResult access;
+
+        using (var vault = OpenVault(writable: false))
+        {
+            foreach (var secret in secrets)
+            {
+                SecretName.Validate(secret);
+                if (!vault.Contains(secret))
+                {
+                    throw new UnspokenException(
+                        $"Secret '{secret}' not found. Ask the user to add it with 'unspoken set {secret}' in their own terminal.",
+                        ExitCode.NotFound);
+                }
+            }
+
+            try
+            {
+                check?.Invoke(vault);
+            }
+            catch (UnspokenException ex)
+            {
+                Audit.Record(action, ok: false, secret: string.Join(",", secrets), detail: $"denied {detail}: {ex.Message}", agent: agent);
+                throw;
+            }
+
             access = vault.Evaluate(agent, secrets);
             if (access.Decision == AccessDecision.Denied)
             {
-                Audit.Record("run", ok: false, secret: string.Join(",", secrets), detail: $"denied cmd={command}", agent: agent);
+                Audit.Record(action, ok: false, secret: string.Join(",", secrets), detail: $"denied {detail}", agent: agent);
                 throw new UnspokenException(access.Reason!, ExitCode.Denied);
             }
 
-            // Mask every local vault secret, not only the injected ones (e.g. a value still sitting in a stray file).
+            // Mask every local vault secret, not only the used ones (e.g. a value still sitting in a stray file).
             redactions = vault.AllValuesForRedaction().ToList();
 
             // Only fetch values (possibly from Azure Key Vault) once access is actually granted.
             if (access.Decision == AccessDecision.Allowed)
             {
-                foreach (var (envVar, secret) in resolved)
+                foreach (var secret in secrets)
                 {
                     var value = SecretResolver.Resolve(vault, secret, SourceFactory);
-                    env[envVar] = value;
+                    values[secret] = value;
                     if (vault.GetLink(secret) is not null)
                     {
                         redactions.Add(new KeyValuePair<string, string>(secret, value));
@@ -198,20 +227,36 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
             string id;
             using (var vault = OpenVault(writable: true))
             {
-                id = vault.CreateRequest(agent, access.NeedsApprovalFor, command);
+                id = vault.CreateRequest(agent, access.NeedsApprovalFor, label);
                 vault.Save();
             }
 
             var names = string.Join(", ", access.NeedsApprovalFor);
-            Audit.Record("request", ok: true, secret: names, detail: $"id={id} cmd={command}", agent: agent);
+            Audit.Record("request", ok: true, secret: names, detail: $"id={id} {detail}", agent: agent);
             throw new ApprovalRequiredException(
                 $"Human approval required for: {names}. Ask the user to run 'unspoken approve {id}' in their own terminal, then retry.",
                 id, access.NeedsApprovalFor);
         }
 
-        var used = resolved.Values.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        Audit.Record("run", ok: true, secret: used.Count > 0 ? string.Join(",", used) : null, detail: $"cmd={command}", agent: agent);
-        return new PreparedRun(env, redactions, used);
+        Audit.Record(action, ok: true, secret: secrets.Count > 0 ? string.Join(",", secrets) : null, detail: detail, agent: agent);
+        return new PreparedRun(values, redactions, secrets);
+    }
+
+    /// <summary>For tests: replaces the network stack used by the HTTP broker.</summary>
+    public HttpMessageHandler? HttpHandler { get; set; }
+
+    /// <summary>
+    /// Authorizes a brokered HTTP request: every referenced secret must be bound to the destination host, then the
+    /// usual policy/approval checks run. Returns the request with secrets filled in (only Unspoken ever holds it).
+    /// </summary>
+    public (HttpRequestMessage Request, PreparedRun Prepared) PrepareHttp(string agent, BrokeredRequest request)
+    {
+        var destination = HttpBroker.ParseDestination(request.Url);
+        var secrets = HttpBroker.ReferencedSecrets(request);
+        var label = $"{request.Method.ToUpperInvariant()} {destination.Host}";
+        var prepared = PrepareSecrets(agent, secrets, "http", label, $"{label}{HttpBroker.TemplatePath(request.Url)}",
+            vault => HttpBroker.CheckBindings(destination, secrets.Select(s => (s, vault.AllowedHostsOf(s)))));
+        return (HttpBroker.Build(request, prepared.Environment), prepared);
     }
 
     /// <summary>Creates a new random secret. Agents can never overwrite an existing one.</summary>

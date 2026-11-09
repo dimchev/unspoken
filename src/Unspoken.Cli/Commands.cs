@@ -102,16 +102,18 @@ internal static class Commands
     /// </summary>
     public static int Set(Context ctx, string[] rest)
     {
-        var a = ParsedArgs.Parse(rest, ["--tag", "--desc", "--length", "--charset"], ["--generate", "--force", "--sensitive"]);
+        var a = ParsedArgs.Parse(rest, ["--tag", "--desc", "--length", "--charset", "--allow-host"], ["--generate", "--force", "--sensitive"]);
         if (a.Positionals.Count != 1)
         {
             throw new UnspokenException(
-                "Usage: unspoken set <name> [--generate [--length 32] [--charset alnum|symbols|hex]] [--tag t] [--desc text] [--sensitive] [--force]\n" +
+                "Usage: unspoken set <name> [--generate [--length 32] [--charset alnum|symbols|hex]] [--tag t] [--desc text] [--sensitive]\n" +
+                "                           [--allow-host api.example.com] [--force]\n" +
                 "The value is typed hidden, piped on stdin, or generated - never passed as an argument.",
                 ExitCode.Usage);
         }
 
         var name = SecretName.Validate(a.Positionals[0]);
+        var allowHosts = a.GetAll("--allow-host").Select(HostPattern.Normalize).ToList();
         var agent = AgentName.FromEnvironment();
         bool exists;
         bool canCreate;
@@ -126,8 +128,11 @@ internal static class Commands
             throw new UnspokenException($"Secret '{name}' already exists. Add --force to replace it (needs the master password).", ExitCode.Usage);
         }
 
-        byte[]? gateKey = exists || !canCreate
-            ? HumanGate.Require(ctx, exists ? $"Replacing '{name}'" : $"Creating '{name}' (policy for '{agent}' forbids agents creating secrets)")
+        // Binding hosts decides where a secret may be sent: always a human decision.
+        byte[]? gateKey = exists || !canCreate || allowHosts.Count > 0
+            ? HumanGate.Require(ctx, exists ? $"Replacing '{name}'"
+                : allowHosts.Count > 0 ? $"Creating '{name}', allowed to be sent to {string.Join(", ", allowHosts)}"
+                : $"Creating '{name}' (policy for '{agent}' forbids agents creating secrets)")
             : null;
 
         try
@@ -153,8 +158,14 @@ internal static class Commands
             var tags = a.GetAll("--tag");
             using var vault = gateKey is null ? ctx.OpenVault(writable: true) : SecretVault.Open(ctx.Paths, gateKey, writable: true);
             vault.Set(name, value, tags.Count > 0 ? tags : null, a.Get("--desc"), generated, a.Has("--sensitive") ? true : null);
+            foreach (var host in allowHosts)
+            {
+                vault.AllowHost(name, host);
+            }
+
             vault.Save();
-            ctx.Audit.Record("set", ok: true, secret: name, detail: (generated ? "generated" : "provided") + (exists ? " (replaced)" : ""));
+            ctx.Audit.Record("set", ok: true, secret: name, detail: (generated ? "generated" : "provided") + (exists ? " (replaced)" : "")
+                + (allowHosts.Count > 0 ? $" hosts={string.Join("|", allowHosts)}" : ""));
 
             Terminal.Info(generated
                 ? $"Stored '{name}' ({value.Length} random characters - nobody has seen it)."
@@ -165,6 +176,11 @@ internal static class Commands
             }
 
             Terminal.Info($"Use it: unspoken run -e {SecretName.ToEnvVar(name)}={name} -- <command>");
+            if (allowHosts.Count > 0)
+            {
+                Terminal.Info($"   or: unspoken http GET https://{allowHosts[0].TrimStart('*', '.')}/... --auth bearer:{name}");
+            }
+
             return 0;
         }
         finally
@@ -282,7 +298,8 @@ internal static class Commands
         Console.WriteLine($"{"NAME".PadRight(width)}  {"UPDATED",-16}  TAGS");
         foreach (var i in items)
         {
-            var flags = (i.Sensitive ? " [sensitive]" : "") + (i.Generated ? " (generated)" : "") + (i.LinkedTo is null ? "" : $" -> {i.LinkedTo}");
+            var flags = (i.Sensitive ? " [sensitive]" : "") + (i.Generated ? " (generated)" : "") + (i.LinkedTo is null ? "" : $" -> {i.LinkedTo}")
+                        + (i.AllowedHosts is { Count: > 0 } hosts ? $" hosts: {string.Join(", ", hosts)}" : "");
             Console.WriteLine($"{i.Name.PadRight(width)}  {i.Updated.ToLocalTime():yyyy-MM-dd HH:mm}  {string.Join(",", i.Tags)}{flags}");
         }
 

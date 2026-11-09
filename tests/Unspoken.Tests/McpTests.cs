@@ -41,7 +41,7 @@ public class McpServerTests
         Assert.Equal("2025-06-18", responses[0]["result"]!["protocolVersion"]!.GetValue<string>());
         Assert.Equal("unspoken", responses[0]["result"]!["serverInfo"]!["name"]!.GetValue<string>());
         var tools = responses[1]["result"]!["tools"]!.AsArray().Select(t => t!["name"]!.GetValue<string>());
-        Assert.Equal(["unspoken_status", "unspoken_list", "unspoken_run", "unspoken_generate"], tools);
+        Assert.Equal(["unspoken_status", "unspoken_list", "unspoken_run", "unspoken_http", "unspoken_generate"], tools);
         Assert.Equal(-32601, responses[3]["error"]!["code"]!.GetValue<int>());
     }
 

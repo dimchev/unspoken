@@ -10,6 +10,8 @@ internal sealed class ParsedArgs
         ["-t"] = "--tag",
         ["-y"] = "--yes",
         ["-n"] = "--last",
+        ["-H"] = "--header",
+        ["-i"] = "--include",
     };
 
     public List<string> Positionals { get; } = [];
@@ -26,6 +28,9 @@ internal sealed class ParsedArgs
         Options.TryGetValue(option, out var v)
             ? v.SelectMany(x => x.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToList()
             : [];
+
+    /// <summary>All values exactly as given (for values that may contain commas, e.g. HTTP headers).</summary>
+    public List<string> GetAllRaw(string option) => Options.TryGetValue(option, out var v) ? [.. v] : [];
 
     /// <param name="restStartsAtFirstPositional">For 'run': the first non-option token starts the child command.</param>
     public static ParsedArgs Parse(IReadOnlyList<string> args, string[] valueOptions, string[] flags, bool restStartsAtFirstPositional = false)

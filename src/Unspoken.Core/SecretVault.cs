@@ -232,6 +232,7 @@ public sealed class SecretVault : IDisposable
             Source = source,
             ExternalName = externalName,
             ExternalVersion = externalVersion,
+            AllowedHosts = existing?.AllowedHosts ?? [],
         };
     }
 
@@ -264,6 +265,7 @@ public sealed class SecretVault : IDisposable
             Sensitive = sensitive ?? existing?.Sensitive ?? false,
             Created = created,
             Updated = now,
+            AllowedHosts = existing?.AllowedHosts ?? [],
         };
     }
 
@@ -465,7 +467,30 @@ public sealed class SecretVault : IDisposable
 
     private static SecretInfo ToInfo(SecretEntry e) =>
         new(e.Name, e.Tags, e.Description, e.Generated, e.Sensitive, e.Created, e.Updated,
-            e.Source is null ? null : $"{e.Source}:{e.ExternalName}{(e.ExternalVersion is null ? "" : "@" + e.ExternalVersion)}");
+            e.Source is null ? null : $"{e.Source}:{e.ExternalName}{(e.ExternalVersion is null ? "" : "@" + e.ExternalVersion)}",
+            e.AllowedHosts);
+
+    // ---- HTTP host bindings ----------------------------------------------------------------
+
+    /// <summary>Adds a host the secret may be sent to (loosening: callers must require human proof).</summary>
+    public void AllowHost(string name, string hostPattern)
+    {
+        var pattern = HostPattern.Normalize(hostPattern);
+        var e = Entry(name);
+        if (!e.AllowedHosts.Contains(pattern, StringComparer.OrdinalIgnoreCase))
+        {
+            e.AllowedHosts.Add(pattern);
+        }
+    }
+
+    /// <summary>Removes a host binding (tightening).</summary>
+    public bool DenyHost(string name, string hostPattern)
+    {
+        var pattern = HostPattern.Normalize(hostPattern);
+        return Entry(name).AllowedHosts.RemoveAll(h => Same(h, pattern)) > 0;
+    }
+
+    public IReadOnlyList<string> AllowedHostsOf(string name) => Entry(name).AllowedHosts;
 
     private static readonly TimeSpan RequestLifetime = TimeSpan.FromHours(1);
 

@@ -9,12 +9,17 @@ namespace Unspoken.Cli;
 /// </summary>
 internal static class ApprovalFlow
 {
-    public static async Task<PreparedRun> PrepareAsync(SecretBroker broker, string agent, IReadOnlyList<EnvBinding> bindings,
-        IReadOnlyList<string> tags, string command, Func<string, bool>? openWindow = null, CancellationToken cancellationToken = default)
+    public static Task<PreparedRun> PrepareAsync(SecretBroker broker, string agent, IReadOnlyList<EnvBinding> bindings,
+        IReadOnlyList<string> tags, string command, Func<string, bool>? openWindow = null, CancellationToken cancellationToken = default) =>
+        WithApprovalAsync(broker, agent, () => broker.PrepareRun(agent, bindings, tags, command), openWindow, cancellationToken);
+
+    /// <summary>Runs <paramref name="attempt"/>; if it needs approval, shows the pop-up, waits, and retries once approved.</summary>
+    public static async Task<T> WithApprovalAsync<T>(SecretBroker broker, string agent, Func<T> attempt,
+        Func<string, bool>? openWindow = null, CancellationToken cancellationToken = default)
     {
         try
         {
-            return broker.PrepareRun(agent, bindings, tags, command);
+            return attempt();
         }
         catch (ApprovalRequiredException ex)
         {
@@ -56,7 +61,7 @@ internal static class ApprovalFlow
             }
 
             // Approved (or timed out, in which case this throws the original "ask the user" error again).
-            return broker.PrepareRun(agent, bindings, tags, command);
+            return attempt();
         }
     }
 }

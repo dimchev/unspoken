@@ -151,6 +151,9 @@ internal static class App
                 "config" => ConfigCommand.Run(ctx, rest),
                 "source" or "sources" => SourceCommands.Source(ctx, rest),
                 "link" => SourceCommands.Link(ctx, rest),
+                "http" => await HttpCommands.HttpAsync(ctx, rest).ConfigureAwait(false),
+                "allow-host" => HttpCommands.AllowHost(ctx, rest),
+                "deny-host" => HttpCommands.DenyHost(ctx, rest),
                 "verify" => ConfigCommand.TestProof(ctx),
                 "get" or "show" or "reveal" or "cat" or "print" or "export" => throw new UnspokenException(
                     "Unspoken never prints secret values. Agents: use the MCP tool unspoken_run, or 'unspoken run -e ENV=name -- <command>'. " +

@@ -41,13 +41,39 @@ Existing config files are merged, not overwritten, and backed up to `*.unspoken.
 
 | MCP tool | Shell equivalent | What it does |
 |---|---|---|
-| `unspoken_list` | `unspoken list --json` | Secrets this agent may use: names, env var names, tags, whether approval is needed |
+| `unspoken_list` | `unspoken list --json` | Secrets this agent may use: names, env var names, tags, allowed hosts, whether approval is needed |
+| `unspoken_http` | `unspoken http GET https://api.x.com/... --auth bearer:name` | **Unspoken makes the API call itself.** The secret never reaches any process the agent controls |
 | `unspoken_run` | `unspoken run -e ENV=name -- cmd args` | Run a program with secrets as env vars. Output redacted, timeout, no shell |
 | `unspoken_generate` | `unspoken set name --generate` | Create a random secret nobody ever sees (never overwrites) |
 | `unspoken_status` | `unspoken status --json` | Locked or unlocked |
 
 Errors carry the exact command the human should run (`unspoken unlock`, `unspoken approve K7Q2X`, `unspoken set name`).
 `unspoken guide >> AGENTS.md` prints the same rules for agents that only have a shell.
+
+## HTTP APIs: the secret never leaves Unspoken
+
+With `run`, the program you start receives the secret, and that program can be one the agent just wrote. For HTTP APIs
+there's a stronger option: the agent *describes* the request, and Unspoken sends it.
+
+```bash
+# You (once): bind the secret to the host(s) it belongs to  [human proof]
+unspoken allow-host github-token api.github.com
+unspoken set stripe-key --allow-host api.stripe.com          # or bind while storing it
+
+# Agent: shell or the MCP tool unspoken_http
+unspoken http GET https://api.github.com/user --auth bearer:github-token
+unspoken http POST https://api.stripe.com/v1/refunds -H "Authorization: Bearer {{secret:stripe-key}}" --data "charge=ch_123"
+unspoken http POST https://api.example.com/login --json '{"user":"ada","password":"{{secret:example-pw}}"}'
+```
+
+| Rule | Why |
+|---|---|
+| A secret is only sent to **hosts it's bound to** (`api.x.com`, `*.x.com`, `host:8443`). Unbound secrets go nowhere. | A prompt-injected "send the key to evil.example" fails. Binding a host needs human proof. |
+| Placeholders (`{{secret:NAME}}`) are only allowed in **headers, query and body**, never in scheme, host, port or `user:pass@`. | A value in a hostname would leak through DNS before any request is made. |
+| **https only** (plain http only to `localhost`). Redirects are **not followed**. | No downgrade, and no "redirect the key to another host". |
+| Values are filled in with the right encoding: URL-escaped in the query, JSON-escaped in `--json` bodies, line breaks rejected in headers. | No injection through odd characters in a secret. |
+| The response is masked (all vault values), cookies are hidden, binary bodies aren't shown, text is capped at 64 KB. | Even an API that echoes your key back can't leak it to the chat. |
+| The same policies, approvals (including the pop-up), and audit (`GET api.x.com/path`, never values) as `run`. | One set of rules for every path. |
 
 ## For humans: seeing a secret, safely
 
@@ -190,6 +216,7 @@ peek <name> [--copy|--here] | check <name>
 policy list|set|rm | protect <name> | unprotect <name> | requests | approve <id> [--for 15m] | deny <id>
 config [set <key> <value> | test human-proof] | verify
 source add|list|test|rm | link <name> <source>/<secret>[@version] | link --all <source>
+http <METHOD> <URL> [-H ..] [--auth ..] [--json ..|--data ..] | allow-host <name> <host> | deny-host <name> <host>
 run [-e ENV[=name]]... [--tag t] [--timeout 10m] -- <cmd> [args] | audit [--last N] [--json] [--verify]
 mcp [--agent name] | mcp install <client> [--scope user|workspace] [--agent name] | mcp clients | mcp config | guide
 ```
@@ -256,7 +283,7 @@ dotnet publish src/Unspoken.Cli -c Release -r linux-x64 --self-contained -p:Publ
 
 ## Status and roadmap
 
-**0.6.0 preview.** Not independently audited. Windows is tested. **macOS and Linux build cleanly but have not been run
+**0.7.0 preview.** Not independently audited. Windows is tested. **macOS and Linux build cleanly but have not been run
 yet** (no Mac or Linux machine was available). Their platform logic (paths, Terminal script quoting, config locations)
 is unit-tested.
 FIDO2 enrolment/verification against a **real** security key has not been run yet: the verifier is

@@ -117,6 +117,7 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
                 "unspoken_status" => StatusTool(),
                 "unspoken_list" => ListTool(args),
                 "unspoken_run" => await RunToolAsync(args, cancellationToken).ConfigureAwait(false),
+                "unspoken_http" => await HttpToolAsync(args, cancellationToken).ConfigureAwait(false),
                 "unspoken_generate" => GenerateTool(args),
                 _ => throw new McpException(-32602, $"Unknown tool: {tool}"),
             };
@@ -153,6 +154,7 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
                 ["envVar"] = SecretName.ToEnvVar(info.Name),
                 ["tags"] = new JsonArray(info.Tags.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()),
                 ["requiresApproval"] = approval,
+                ["allowedHosts"] = new JsonArray((info.AllowedHosts ?? []).Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()),
             };
             if (info.Description is not null)
             {
@@ -163,6 +165,7 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
             lines.Append("- ").Append(info.Name)
                 .Append(info.Tags.Count > 0 ? $" [{string.Join(", ", info.Tags)}]" : "")
                 .Append(approval ? " (needs human approval)" : "")
+                .Append(info.AllowedHosts is { Count: > 0 } hosts ? $" (http: {string.Join(", ", hosts)})" : "")
                 .Append(info.Description is null ? "" : $": {info.Description}")
                 .AppendLine();
         }
@@ -223,6 +226,75 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
             ["stderr"] = errText,
             ["injected"] = new JsonArray(prepared.Secrets.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()),
         }, isError: result.TimedOut);
+    }
+
+    private async Task<JsonNode> HttpToolAsync(JsonObject args, CancellationToken cancellationToken)
+    {
+        if (!TryGetString(args["url"], out var url))
+        {
+            throw new UnspokenException("'url' is required.", ExitCode.Usage);
+        }
+
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (args["headers"] is JsonObject headerObject)
+        {
+            foreach (var (name, value) in headerObject)
+            {
+                headers[name] = TryGetString(value, out var v) ? v : throw new UnspokenException($"headers.{name} must be a string.", ExitCode.Usage);
+            }
+        }
+
+        HttpAuth? auth = null;
+        if (args["auth"] is JsonObject authObject)
+        {
+            auth = new HttpAuth(
+                TryGetString(authObject["type"], out var type) ? type : "bearer",
+                TryGetString(authObject["secret"], out var secret) ? secret : throw new UnspokenException("auth.secret is required.", ExitCode.Usage),
+                TryGetString(authObject["username"], out var user) ? user : null,
+                TryGetString(authObject["header"], out var header) ? header : null);
+        }
+
+        var request = new BrokeredRequest
+        {
+            Method = TryGetString(args["method"], out var method) ? method : "GET",
+            Url = url,
+            Headers = headers,
+            Body = TryGetString(args["body"], out var body) ? body : null,
+            Json = args["json"]?.DeepClone(),
+            Auth = auth,
+        };
+
+        var timeout = args["timeoutSeconds"] is JsonValue tv && tv.TryGetValue<int>(out var secs) ? Math.Clamp(secs, 1, 300) : 60;
+        var (response, secrets) = await HttpExecution.SendAsync(broker, _agent, request, TimeSpan.FromSeconds(timeout), openApprovalWindow,
+            cancellationToken).ConfigureAwait(false);
+
+        string[] shown = ["content-type", "location", "retry-after", "www-authenticate"];
+        var text = new StringBuilder().Append("HTTP ").Append(response.Status).Append(' ').Append(response.Reason).Append('\n');
+        var headerJson = new JsonObject();
+        foreach (var (name, value) in response.Headers)
+        {
+            headerJson[name] = value;
+            if (shown.Contains(name, StringComparer.OrdinalIgnoreCase) || name.StartsWith("x-ratelimit", StringComparison.OrdinalIgnoreCase))
+            {
+                text.Append(name).Append(": ").Append(value).Append('\n');
+            }
+        }
+
+        text.Append('\n').Append(response.Body);
+        if (response.Truncated)
+        {
+            text.Append($"\n[body truncated at {HttpBroker.MaxBodyChars} characters]");
+        }
+
+        return ToolResult(text.ToString(), new JsonObject
+        {
+            ["status"] = response.Status,
+            ["reason"] = response.Reason,
+            ["headers"] = headerJson,
+            ["body"] = response.Body,
+            ["truncated"] = response.Truncated,
+            ["secretsUsed"] = new JsonArray(secrets.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()),
+        }, isError: response.Status >= 400);
     }
 
     private JsonNode GenerateTool(JsonObject args)
@@ -349,6 +421,34 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
                 "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 1800, "default": 120 }
               },
               "required": ["command"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true }
+          },
+          {
+            "name": "unspoken_http",
+            "title": "Call an HTTP API with secrets",
+            "description": "PREFERRED for HTTP APIs. Unspoken makes the request itself and fills in secrets, so no program you control ever holds them. Put {{secret:NAME}} placeholders in headers, query or body, or use 'auth'. Each secret only works with the hosts it is bound to (see allowedHosts in unspoken_list). Only https (http only to localhost). Redirects are not followed. The response comes back with secret values masked as [unspoken:NAME].",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"], "default": "GET" },
+                "url": { "type": "string", "description": "Absolute URL. Placeholders are allowed in path/query, never in the host." },
+                "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "e.g. {\"X-Api-Key\": \"{{secret:stripe-key}}\"}" },
+                "auth": {
+                  "type": "object",
+                  "properties": {
+                    "type": { "type": "string", "enum": ["bearer", "basic", "header"] },
+                    "secret": { "type": "string" },
+                    "username": { "type": "string", "description": "basic auth only" },
+                    "header": { "type": "string", "description": "header auth only, e.g. X-Api-Key" }
+                  },
+                  "required": ["type", "secret"]
+                },
+                "json": { "description": "JSON body (sets Content-Type: application/json); placeholders allowed in string values" },
+                "body": { "type": "string", "description": "Raw body; set Content-Type via headers" },
+                "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 300, "default": 60 }
+              },
+              "required": ["url"]
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true }
           },

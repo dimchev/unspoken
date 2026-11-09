@@ -92,6 +92,9 @@ internal sealed class SecretEntry
 
     public string? ExternalName { get; set; }
     public string? ExternalVersion { get; set; }
+
+    /// <summary>Hosts this secret may be sent to by the HTTP broker ("api.example.com", "*.example.com", "host:8443").</summary>
+    public List<string> AllowedHosts { get; set; } = [];
 }
 
 /// <summary>Safe-to-display metadata. Deliberately has no value field.</summary>
@@ -103,7 +106,8 @@ public sealed record SecretInfo(
     bool Sensitive,
     DateTimeOffset Created,
     DateTimeOffset Updated,
-    string? LinkedTo = null);
+    string? LinkedTo = null,
+    IReadOnlyList<string>? AllowedHosts = null);
 
 /// <summary>
 /// What an agent may do. Patterns are name globs ("OPENAI_*") or "tag:&lt;tag&gt;".

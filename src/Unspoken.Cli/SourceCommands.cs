@@ -28,13 +28,19 @@ internal static class SourceCommands
     /// </summary>
     public static int Link(Context ctx, string[] rest)
     {
-        var a = ParsedArgs.Parse(rest, ["--tag", "--desc", "--prefix", "--all"], ["--sensitive", "--force"]);
+        var a = ParsedArgs.Parse(rest, ["--tag", "--desc", "--prefix", "--all", "--allow-host"], ["--sensitive", "--force"]);
         var agent = AgentName.FromEnvironment();
         var tags = a.GetAll("--tag");
+        var allowHosts = a.GetAll("--allow-host").Select(HostPattern.Normalize).ToList();
         bool? sensitive = a.Has("--sensitive") ? true : null;
 
         if (a.Get("--all") is { } sourceName)
         {
+            if (allowHosts.Count > 0)
+            {
+                throw new UnspokenException("--allow-host can't be combined with --all; bind hosts per secret with 'unspoken allow-host'.", ExitCode.Usage);
+            }
+
             return LinkAll(ctx, agent, sourceName, a.Get("--prefix") ?? "", tags, sensitive, a.Has("--force"));
         }
 
@@ -63,12 +69,18 @@ internal static class SourceCommands
             throw new UnspokenException($"Secret '{name}' already exists. Add --force to replace it (needs human proof).", ExitCode.Usage);
         }
 
-        using var vault = exists || !canCreate
-            ? HumanGate.Open(ctx, exists ? $"Replacing '{name}'" : $"Linking '{name}' (policy forbids creating)", writable: true)
+        using var vault = exists || !canCreate || allowHosts.Count > 0
+            ? HumanGate.Open(ctx, exists ? $"Replacing '{name}'"
+                : allowHosts.Count > 0 ? $"Linking '{name}', allowed to be sent to {string.Join(", ", allowHosts)}"
+                : $"Linking '{name}' (policy forbids creating)", writable: true)
             : ctx.OpenVault(writable: true);
 
         // Prove the link works before saving it (the value is fetched, then discarded).
         vault.Link(name, source, external, version, tags.Count > 0 ? tags : null, a.Get("--desc"), sensitive);
+        foreach (var host in allowHosts)
+        {
+            vault.AllowHost(name, host);
+        }
         _ = SecretResolver.Resolve(vault, name, ctx.Broker.SourceFactory);
         vault.Save();
         ctx.Audit.Record("link", ok: true, secret: name, detail: $"{source}:{external}{(version is null ? "" : "@" + version)}");

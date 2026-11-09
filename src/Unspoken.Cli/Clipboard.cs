@@ -6,8 +6,9 @@ using Unspoken.Core;
 namespace Unspoken.Cli;
 
 /// <summary>
-/// Clipboard copy that (on Windows) is excluded from clipboard history, cloud sync and clipboard monitors, and
-/// is cleared after a delay only if nobody has copied something else since. Linux uses paste-once tools.
+/// Clipboard copy that is kept out of clipboard history / sync where the OS allows it, and is cleared after a delay
+/// only if nobody has copied something else since. Windows: history + cloud excluded. macOS: concealed, transient,
+/// this-Mac-only (no Universal Clipboard). Linux: paste-once tools.
 /// </summary>
 internal static partial class Clipboard
 {
@@ -20,20 +21,42 @@ internal static partial class Clipboard
             return;
         }
 
+        if (OperatingSystem.IsMacOS())
+        {
+            try
+            {
+                StartClearHelper(MacPasteboard.CopyConcealed(value), seconds);
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or UnspokenException)
+            {
+                Terminal.Warn("Couldn't use the native pasteboard; falling back to pbcopy (not marked concealed, may sync via Universal Clipboard).");
+                ToolRunner.Run("/usr/bin/pbcopy", [], value);
+            }
+
+            return;
+        }
+
         LinuxCopyOnce(value);
     }
 
-    /// <summary>Hidden helper process: "__clipclear &lt;sequence&gt; &lt;seconds&gt;". Receives no secret.</summary>
+    /// <summary>Hidden helper process: "__clipclear &lt;change-counter&gt; &lt;seconds&gt;". Receives no secret.</summary>
     public static int ClearLater(string[] args)
     {
-        if (!OperatingSystem.IsWindows() || args.Length != 2 || !uint.TryParse(args[0], out var sequence)
-            || !int.TryParse(args[1], out var seconds))
+        if (args.Length != 2 || !long.TryParse(args[0], out var counter) || !int.TryParse(args[1], out var seconds))
         {
             return (int)ExitCode.Usage;
         }
 
         Thread.Sleep(TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 600)));
-        ClearIfUnchanged(sequence);
+        if (OperatingSystem.IsWindows())
+        {
+            ClearIfUnchanged((uint)counter);
+        }
+        else if (OperatingSystem.IsMacOS())
+        {
+            MacPasteboard.ClearIfUnchanged(counter);
+        }
+
         return 0;
     }
 
@@ -56,7 +79,7 @@ internal static partial class Clipboard
         OperatingSystem.IsWindows() && IsClipboardFormatAvailable(RegisterClipboardFormatW("CanIncludeInClipboardHistory"))
                                     && IsClipboardFormatAvailable(RegisterClipboardFormatW("CanUploadToCloudClipboard"));
 
-    private static void StartClearHelper(uint sequence, int seconds)
+    private static void StartClearHelper(long counter, int seconds)
     {
         var exe = Environment.ProcessPath;
         if (exe is null || System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name != "unspoken"
@@ -68,7 +91,7 @@ internal static partial class Clipboard
 
         var psi = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true };
         psi.ArgumentList.Add("__clipclear");
-        psi.ArgumentList.Add(sequence.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        psi.ArgumentList.Add(counter.ToString(System.Globalization.CultureInfo.InvariantCulture));
         psi.ArgumentList.Add(seconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Process.Start(psi)?.Dispose();
     }

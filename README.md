@@ -6,7 +6,7 @@ AI agents (Copilot, Claude, Codex, Cursor, Gemini, local LLMs...) see everything
 output becomes part of the chat, gets sent to the model provider, and lands in logs and history. "Read the key from
 `.env`" or "print the token" leaks it.
 
-Unspoken is a small, single-file .NET 10 CLI and MCP server for Windows and Linux. The agent asks for a secret **by
+Unspoken is a small, single-file .NET 10 CLI and MCP server for Windows, macOS and Linux. The agent asks for a secret **by
 name**. Unspoken injects the value straight into the one process that needs it, and masks the value in everything that
 process prints. The agent gets the work done. The value never enters the conversation.
 
@@ -56,7 +56,7 @@ No command prints a value to the terminal you call it from. Your agent might be 
 | Command | How it protects you |
 |---|---|
 | `unspoken peek <name>` | Opens a **separate private window**. You prove you're human there (password or security key) and see the value there, for 20s or until a keypress, then the window is cleared. Your agent's terminal only sees "opened a private window". |
-| `unspoken peek <name> --copy` | Human proof, then a clipboard copy that is **excluded from Windows clipboard history and cloud sync** and **auto-cleared** after 20s, only if you haven't copied something else since. Linux: single-paste (`wl-copy --paste-once` / `xclip -loops 1`). |
+| `unspoken peek <name> --copy` | Human proof, then a clipboard copy that is **kept out of clipboard history and sync** and **auto-cleared** after 20s, only if you haven't copied something else since. Windows: excluded from clipboard history and cloud clipboard. macOS: marked concealed/transient for clipboard managers and limited to this Mac (no Universal Clipboard). Linux: single paste (`wl-copy --paste-once` / `xclip -loops 1`). |
 | `unspoken check <name>` | "Is it this value?" Type your guess hidden; it answers *match* or *no match* and reveals nothing. |
 | `unspoken peek <name> --here` | Shows the value in the current terminal, after an explicit warning. Only for terminals no agent can read. |
 
@@ -75,10 +75,10 @@ unspoken config set human-proof password
 unspoken verify                          # try it
 ```
 
-| Method | Windows | Linux |
-|---|---|---|
-| `password` | yes | yes |
-| `fido2` | `webauthn.dll`, **physical keys only** (USB, NFC, BLE): touch, plus PIN if set | libfido2 tools (`fido2-token`, `fido2-cred`, `fido2-assert`) |
+| Method | Windows | macOS | Linux |
+|---|---|---|---|
+| `password` | yes | yes | yes |
+| `fido2` | `webauthn.dll`, **physical keys only** (USB, NFC, BLE): touch, plus PIN if set | libfido2 tools (`brew install libfido2`) | libfido2 tools (`fido2-tools` package) |
 
 **No face recognition, by design.** It can pass without any deliberate action, for example while you're simply looking
 at the screen when an agent triggers a check. So:
@@ -205,8 +205,8 @@ Exit codes: `0` ok, `1` error, `2` usage / needs a human, `3` locked or no vault
 | Shell history, process list | Values are never arguments. They're passed to children through the environment only. |
 | `/tmp`, `%TEMP%` | Never used. Atomic writes go next to the target, in the private vault folder. |
 | Vault file, backups, sync | AES-256-GCM. A random 256-bit data key is wrapped by PBKDF2-SHA256 (600k iterations). Secret names, policies, requests and grants are all inside the encrypted payload. Tampering is detected. |
-| Unlocked session | Windows: DPAPI (bound to your user account and machine). Linux: owner-only file in RAM-backed `$XDG_RUNTIME_DIR`. Expires automatically. `lock` ends it now. |
-| Clipboard | Excluded from Windows clipboard history and cloud sync, conditional auto-clear. Single paste on Linux. |
+| Unlocked session | Windows: DPAPI (bound to your user account and machine). macOS: login Keychain. Linux: owner-only file in RAM-backed `$XDG_RUNTIME_DIR`. Expires automatically. `lock` ends it now. |
+| Clipboard | Windows: excluded from clipboard history and cloud sync. macOS: concealed/transient, this Mac only. Conditional auto-clear on both. Single paste on Linux. |
 | Prompt injection ("use prod-db") | Per-agent allow/deny lists, sensitive secrets, approvals bound to agent + secret + time window. |
 | "Who used my key?" | Hash-chained audit log (`audit --verify`). Records agent, secret **names**, program name, never values. |
 | MCP stdin | Child processes get an empty, closed stdin, so they can't read or corrupt the protocol channel. |
@@ -227,34 +227,48 @@ Exit codes: `0` ok, `1` error, `2` usage / needs a human, `3` locked or no vault
 
 ## Files
 
-| | Windows | Linux |
-|---|---|---|
-| Vault, config, audit | `%LOCALAPPDATA%\Unspoken\` | `$XDG_DATA_HOME/unspoken/` (`~/.local/share/unspoken/`) |
-| Unlocked session | `%LOCALAPPDATA%\Unspoken\session\` (DPAPI) | `$XDG_RUNTIME_DIR/unspoken/<id>/` (RAM) |
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| Vault, config, audit | `%LOCALAPPDATA%\Unspoken\` | `~/Library/Application Support/Unspoken/` | `$XDG_DATA_HOME/unspoken/` (`~/.local/share/unspoken/`) |
+| Unlocked session | `%LOCALAPPDATA%\Unspoken\session\` (DPAPI) | login Keychain, item `unspoken-session` (fallback: `session/` folder, owner-only) | `$XDG_RUNTIME_DIR/unspoken/<id>/` (RAM) |
+| Private window (`peek`, approvals) | new console window | new Terminal.app window | your terminal emulator |
 
 Set `UNSPOKEN_HOME` to use another vault folder. `mcp install` passes it on to the MCP config.
+
+### macOS notes
+
+- Binaries built on Windows/Linux aren't signed. On the Mac, run once: `xattr -d com.apple.quarantine ./unspoken && codesign -s - ./unspoken`
+  (ad-hoc signature; Apple Silicon requires one). Signed and notarized builds come with the release work (M10).
+- Security keys: `brew install libfido2`. Homebrew's folders are found even when an AI app was started from the Dock.
+- The first Keychain access may ask "unspoken wants to use your confidential information". Choose **Always Allow**
+  for the `security` tool.
+- Over SSH (no desktop session), approvals and `peek` fall back to the terminal flow (`unspoken approve <id>`, `--copy`).
 
 ## Build
 
 ```bash
 dotnet test Unspoken.slnx                     # set UNSPOKEN_TEST_CLIPBOARD=1 to include the real-clipboard test
-dotnet publish src/Unspoken.Cli -c Release -r win-x64   --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true   # ~14 MB
-dotnet publish src/Unspoken.Cli -c Release -r linux-x64 --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true   # ~16 MB
+dotnet publish src/Unspoken.Cli -c Release -r win-x64   --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true   # ~16 MB
+dotnet publish src/Unspoken.Cli -c Release -r osx-arm64 --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true   # ~16 MB (Apple Silicon)
+dotnet publish src/Unspoken.Cli -c Release -r osx-x64   --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true   # ~17 MB (Intel)
+dotnet publish src/Unspoken.Cli -c Release -r linux-x64 --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true   # ~18 MB
 ```
 
 ## Status and roadmap
 
-**0.5.0 preview.** Not independently audited. Windows is tested. **Linux builds but has not been run yet.**
+**0.6.0 preview.** Not independently audited. Windows is tested. **macOS and Linux build cleanly but have not been run
+yet** (no Mac or Linux machine was available). Their platform logic (paths, Terminal script quoting, config locations)
+is unit-tested.
 FIDO2 enrolment/verification against a **real** security key has not been run yet: the verifier is
 tested with real signatures from software authenticators, and the native API binding is tested, but no key has been
 touched. See [docs/HANDOFF.md](docs/HANDOFF.md).
 
 Next:
 
-- **Linux verification** (sessions in `$XDG_RUNTIME_DIR`, file modes, `peek` window via terminal emulators, clipboard tools).
+- **macOS and Linux verification** on real machines (Keychain session, Terminal window, pasteboard, libfido2; Linux sessions, file modes, terminal emulators, clipboard tools).
 - **Full development plan: [docs/ROADMAP.md](docs/ROADMAP.md)** (HTTP broker, MCP gateway, teams, more vault sources, short-lived credentials, ...).
 - **Hands-on verification** of FIDO2 keys, the approval pop-up and Azure Key Vault on real hardware/accounts.
+- **Touch ID** (fingerprint) as a macOS human-proof method.
 - **PTY passthrough** for `run`, so interactive programs work.
 - Unlock with a security key (FIDO2 hmac-secret / PRF) instead of the password. Linux kernel keyring for sessions.
-- Native AOT builds, signed releases, `winget` / `apt` packages.
-- Team vaults, only after an independent security review.
+- Native AOT builds, signed and notarized releases, `winget` / Homebrew / `apt` packages.

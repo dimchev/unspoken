@@ -45,7 +45,9 @@ internal static class Peek
             Clipboard.CopyWithAutoClear(value, seconds);
             Terminal.Info(OperatingSystem.IsWindows()
                 ? $"Copied '{name}'. Excluded from clipboard history and cloud sync; cleared in {seconds}s."
-                : $"Copied '{name}' for a single paste.");
+                : OperatingSystem.IsMacOS()
+                    ? $"Copied '{name}'. Marked concealed for clipboard managers, this Mac only (no Universal Clipboard); cleared in {seconds}s."
+                    : $"Copied '{name}' for a single paste.");
             return 0;
         }
 
@@ -204,6 +206,25 @@ internal static class Peek
 
 internal static class PrivateWindow
 {
+    /// <summary>
+    /// AppleScript that opens a new Terminal.app window running unspoken. A new Terminal window does not inherit our
+    /// environment, so UNSPOKEN_HOME is passed explicitly. Paths are shell-quoted, then AppleScript-escaped.
+    /// </summary>
+    internal static string[] MacTerminalScript(string exe, IEnumerable<string> childArgs, string? unspokenHome)
+    {
+        static string Sh(string s) => "'" + s.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+        static string AppleScript(string s) => s.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
+
+        var command = (unspokenHome is null ? "" : $"export UNSPOKEN_HOME={Sh(unspokenHome)}; ")
+                      + $"clear; exec {Sh(exe)} {string.Join(' ', childArgs)}";
+        return
+        [
+            "tell application \"Terminal\"",
+            "activate",
+            $"do script \"{AppleScript(command)}\"",
+            "end tell",
+        ];
+    }
     /// <summary>Re-launches unspoken with <paramref name="childArgs"/> in a new window. Args must be plain tokens.</summary>
     public static bool TryOpen(string[] childArgs)
     {
@@ -220,6 +241,32 @@ internal static class PrivateWindow
             // ShellExecute gives the console app its own new console window.
             Process.Start(new ProcessStartInfo(exe, string.Join(' ', childArgs)) { UseShellExecute = true })?.Dispose();
             return true;
+        }
+
+        if (OperatingSystem.IsMacOS())
+        {
+            // No desktop session over SSH: then fall back to manual approval / --copy.
+            if (Environment.GetEnvironmentVariable("SSH_CONNECTION") is { Length: > 0 })
+            {
+                return false;
+            }
+
+            var psi = new ProcessStartInfo("/usr/bin/osascript") { UseShellExecute = false };
+            foreach (var line in MacTerminalScript(exe, childArgs, Environment.GetEnvironmentVariable("UNSPOKEN_HOME")))
+            {
+                psi.ArgumentList.Add("-e");
+                psi.ArgumentList.Add(line);
+            }
+
+            try
+            {
+                using var p = Process.Start(psi);
+                return p is not null && p.WaitForExit(TimeSpan.FromSeconds(10)) && p.ExitCode == 0;
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                return false;
+            }
         }
 
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY"))

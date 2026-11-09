@@ -31,8 +31,17 @@ internal static class McpInstaller
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var appData = OperatingSystem.IsWindows()
             ? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)
-            : Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") is { Length: > 0 } xdg ? xdg : Path.Combine(home, ".config");
+            : OperatingSystem.IsMacOS()
+                ? Path.Combine(home, "Library", "Application Support")
+                : Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") is { Length: > 0 } xdg ? xdg : Path.Combine(home, ".config");
+        return Clients(UnspokenPaths.CurrentOs, home, appData);
+    }
 
+    /// <summary>Client config locations for a given OS ("windows", "macos", "linux").</summary>
+    internal static IReadOnlyList<McpClient> Clients(string os, string home, string appData)
+    {
+        // Claude Desktop exists on Windows and macOS only.
+        var claudeDesktop = os is "windows" or "macos";
         return
         [
             new("vscode", "VS Code (GitHub Copilot)", "copilot", McpConfigFormat.VsCodeServers,
@@ -40,8 +49,8 @@ internal static class McpInstaller
             new("claude-code", "Claude Code", "claude-code", McpConfigFormat.McpServers,
                 ".mcp.json", Path.Combine(home, ".claude.json"), Path.Combine(home, ".claude")),
             new("claude-desktop", "Claude Desktop", "claude-desktop", McpConfigFormat.McpServers,
-                null, OperatingSystem.IsWindows() ? Path.Combine(appData, "Claude", "claude_desktop_config.json") : null,
-                OperatingSystem.IsWindows() ? Path.Combine(appData, "Claude") : null),
+                null, claudeDesktop ? Path.Combine(appData, "Claude", "claude_desktop_config.json") : null,
+                claudeDesktop ? Path.Combine(appData, "Claude") : null),
             new("cursor", "Cursor", "cursor", McpConfigFormat.McpServers,
                 Path.Combine(".cursor", "mcp.json"), Path.Combine(home, ".cursor", "mcp.json"), Path.Combine(home, ".cursor")),
             new("gemini", "Gemini CLI", "gemini", McpConfigFormat.McpServers,

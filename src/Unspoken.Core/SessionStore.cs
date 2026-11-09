@@ -6,7 +6,7 @@ namespace Unspoken.Core;
 
 /// <summary>
 /// Holds the vault's data key between commands after a human unlocks, so agents don't need the password.
-/// Windows: DPAPI (CurrentUser). Linux: owner-only file in RAM-backed XDG_RUNTIME_DIR.
+/// Windows: DPAPI (CurrentUser). macOS: login Keychain. Linux: owner-only file in RAM-backed XDG_RUNTIME_DIR.
 /// Threat model: stops leaks to logs, chats, temp dirs, backups and other machines. It does NOT stop
 /// malicious code already running as your user while the vault is unlocked; use 'lock' and short sessions.
 /// </summary>
@@ -23,6 +23,13 @@ public sealed class SessionStore(UnspokenPaths paths, TimeProvider? time = null)
         {
             BinaryPrimitives.WriteInt64LittleEndian(blob, expires.ToUnixTimeMilliseconds());
             dek.CopyTo(blob.AsSpan(HeaderSize));
+
+            if (UseKeychain && MacKeychain.TryWrite(paths.KeychainAccount!, Convert.ToHexString(blob)))
+            {
+                SecureFile.Shred(paths.SessionFile); // drop any older file fallback
+                return;
+            }
+
             var stored = Protect(blob);
             try
             {
@@ -43,20 +50,34 @@ public sealed class SessionStore(UnspokenPaths paths, TimeProvider? time = null)
     public byte[]? TryLoad(out DateTimeOffset expires)
     {
         expires = default;
-        if (!File.Exists(paths.SessionFile))
-        {
-            return null;
-        }
-
         byte[] blob;
-        try
+        if (UseKeychain && MacKeychain.TryRead(paths.KeychainAccount!) is { } hex)
         {
-            blob = Unprotect(File.ReadAllBytes(paths.SessionFile));
+            try
+            {
+                blob = Convert.FromHexString(hex);
+            }
+            catch (FormatException)
+            {
+                Clear();
+                return null;
+            }
         }
-        catch (Exception ex) when (ex is CryptographicException or IOException)
+        else if (!File.Exists(paths.SessionFile))
         {
-            Clear();
             return null;
+        }
+        else
+        {
+            try
+            {
+                blob = Unprotect(File.ReadAllBytes(paths.SessionFile));
+            }
+            catch (Exception ex) when (ex is CryptographicException or IOException)
+            {
+                Clear();
+                return null;
+            }
         }
 
         try
@@ -94,7 +115,17 @@ public sealed class SessionStore(UnspokenPaths paths, TimeProvider? time = null)
         return true;
     }
 
-    public void Clear() => SecureFile.Shred(paths.SessionFile);
+    public void Clear()
+    {
+        if (UseKeychain)
+        {
+            MacKeychain.Delete(paths.KeychainAccount!);
+        }
+
+        SecureFile.Shred(paths.SessionFile);
+    }
+
+    private bool UseKeychain => OperatingSystem.IsMacOS() && paths.KeychainAccount is not null;
 
     private static byte[] Protect(byte[] data) =>
         OperatingSystem.IsWindows()

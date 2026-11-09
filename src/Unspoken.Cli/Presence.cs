@@ -5,10 +5,10 @@ using Unspoken.Core;
 namespace Unspoken.Cli;
 
 /// <summary>
-/// FIDO2 security keys on Linux via the libfido2 command-line tools (package 'fido2-tools' / 'libfido2').
+/// FIDO2 security keys on Linux and macOS via the libfido2 command-line tools (apt: fido2-tools, brew: libfido2).
 /// All data goes through stdin/stdout; nothing touches the disk. UNTESTED on real hardware so far.
 /// </summary>
-internal static class LinuxFido2
+internal static class Fido2Tools
 {
     public static bool IsAvailable() =>
         !OperatingSystem.IsWindows() && OnPath("fido2-token") && OnPath("fido2-cred") && OnPath("fido2-assert");
@@ -58,7 +58,7 @@ internal static class LinuxFido2
 
     private static string Run(string tool, string[] args, string stdin)
     {
-        var psi = new ProcessStartInfo(tool)
+        var psi = new ProcessStartInfo(FindTool(tool) ?? tool)
         {
             UseShellExecute = false,
             RedirectStandardInput = true,
@@ -83,9 +83,14 @@ internal static class LinuxFido2
         return p.ExitCode == 0 ? output.Result : throw new UnspokenException($"{tool} failed (exit {p.ExitCode}).");
     }
 
-    private static bool OnPath(string tool) =>
+    private static bool OnPath(string tool) => FindTool(tool) is not null;
+
+    /// <summary>PATH, plus Homebrew's folders (apps started from the macOS Dock often lack them on PATH).</summary>
+    private static string? FindTool(string tool) =>
         (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-        .Any(dir => File.Exists(Path.Combine(dir, tool)));
+        .Concat(OperatingSystem.IsMacOS() ? ["/opt/homebrew/bin", "/usr/local/bin"] : [])
+        .Select(dir => Path.Combine(dir, tool))
+        .FirstOrDefault(File.Exists);
 }
 
 /// <summary>Enrollment and verification for every human-proof method.</summary>
@@ -95,7 +100,7 @@ internal static class Presence
     [
         (HumanProofSettings.Password, "Master password (works everywhere)", true),
         (HumanProofSettings.Fido2, "Physical security key (FIDO2, e.g. YubiKey: touch, plus PIN if set)",
-            WindowsWebAuthn.IsApiAvailable() || LinuxFido2.IsAvailable()),
+            WindowsWebAuthn.IsApiAvailable() || Fido2Tools.IsAvailable()),
     ];
 
     public static string Title(string method) => Methods().FirstOrDefault(m => m.Method == method).Title ?? method;
@@ -124,7 +129,10 @@ internal static class Presence
 
         if (!entry.Available)
         {
-            throw new UnspokenException($"{entry.Title} is not available on this machine.", ExitCode.NotFound);
+            var hint = OperatingSystem.IsMacOS() ? " Install the tools: brew install libfido2"
+                : OperatingSystem.IsLinux() ? " Install the tools: sudo apt install fido2-tools (or your distro's libfido2 package)"
+                : "";
+            throw new UnspokenException($"{entry.Title} is not available on this machine.{hint}", ExitCode.NotFound);
         }
 
         HumanProofSettings settings;
@@ -144,10 +152,10 @@ internal static class Presence
         }
         else
         {
-            var (credentialId, publicKey) = LinuxFido2.MakeCredential();
+            var (credentialId, publicKey) = Fido2Tools.MakeCredential();
             settings = new HumanProofSettings
             {
-                Method = method, CredentialId = credentialId, PublicKey = publicKey, Algorithm = "ES256", Platform = "linux",
+                Method = method, CredentialId = credentialId, PublicKey = publicKey, Algorithm = "ES256", Platform = UnspokenPaths.CurrentOs,
                 Enrolled = DateTimeOffset.UtcNow,
             };
         }
@@ -170,8 +178,8 @@ internal static class Presence
             return false;
         }
 
-        var currentPlatform = OperatingSystem.IsWindows() ? "windows" : "linux";
-        if (settings.Platform != currentPlatform)
+        // Windows uses webauthn.dll; Linux and macOS use the same libfido2 tools, so a key enrolled on one works on the other.
+        if ((settings.Platform == "windows") != OperatingSystem.IsWindows())
         {
             throw new UnspokenException($"The enrolled {Title(settings.Method)} was registered on {settings.Platform}.");
         }
@@ -182,7 +190,7 @@ internal static class Presence
 
         var (authData, signature) = OperatingSystem.IsWindows()
             ? WindowsWebAuthn.GetAssertion(settings.CredentialId, json)
-            : LinuxFido2.GetAssertion(settings.CredentialId, clientDataHash);
+            : Fido2Tools.GetAssertion(settings.CredentialId, clientDataHash);
 
         return WebAuthnVerifier.VerifyAssertion(settings.Algorithm, settings.PublicKey, authData, clientDataHash, signature,
             requireUserVerification: false);

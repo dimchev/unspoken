@@ -31,6 +31,25 @@ internal sealed class VaultPayload
     public List<AccessGrant> Grants { get; set; } = [];
     public List<AccessRequest> Requests { get; set; } = [];
     public HumanProofSettings HumanProof { get; set; } = new();
+    public Dictionary<string, SourceConfig> Sources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+/// <summary>An external secret store (e.g. an Azure Key Vault). Secrets can be linked to it instead of stored locally.</summary>
+public sealed class SourceConfig
+{
+    public const string AzureKeyVault = "azure-keyvault";
+
+    public string Kind { get; set; } = AzureKeyVault;
+    public string VaultUrl { get; set; } = "";
+
+    /// <summary>azure-cli | managed-identity | service-principal</summary>
+    public string Auth { get; set; } = "azure-cli";
+
+    public string? TenantId { get; set; }
+    public string? ClientId { get; set; }
+
+    /// <summary>Name of the local Unspoken secret that holds the service principal's client secret.</summary>
+    public string? ClientSecretRef { get; set; }
 }
 
 /// <summary>
@@ -67,6 +86,12 @@ internal sealed class SecretEntry
     public bool Sensitive { get; set; }
     public DateTimeOffset Created { get; set; }
     public DateTimeOffset Updated { get; set; }
+
+    /// <summary>For linked secrets: the source name; Value is then empty and fetched at use time.</summary>
+    public string? Source { get; set; }
+
+    public string? ExternalName { get; set; }
+    public string? ExternalVersion { get; set; }
 }
 
 /// <summary>Safe-to-display metadata. Deliberately has no value field.</summary>
@@ -77,7 +102,8 @@ public sealed record SecretInfo(
     bool Generated,
     bool Sensitive,
     DateTimeOffset Created,
-    DateTimeOffset Updated);
+    DateTimeOffset Updated,
+    string? LinkedTo = null);
 
 /// <summary>
 /// What an agent may do. Patterns are name globs ("OPENAI_*") or "tag:&lt;tag&gt;".

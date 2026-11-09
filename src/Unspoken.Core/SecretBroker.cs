@@ -73,6 +73,9 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
     public SessionStore Session { get; } = session;
     public AuditLog Audit { get; } = audit;
 
+    /// <summary>How linked secrets reach their external source (replaceable in tests).</summary>
+    public SecretSourceFactory SourceFactory { get; set; } = SecretResolver.DefaultFactory;
+
     public void RequireVault()
     {
         if (!SecretVault.Exists(Paths))
@@ -172,13 +175,22 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
                 throw new UnspokenException(access.Reason!, ExitCode.Denied);
             }
 
-            foreach (var (envVar, secret) in resolved)
-            {
-                env[envVar] = vault.GetValueForInjection(secret);
-            }
-
-            // Mask every vault secret, not only the injected ones (e.g. a value still sitting in a stray file).
+            // Mask every local vault secret, not only the injected ones (e.g. a value still sitting in a stray file).
             redactions = vault.AllValuesForRedaction().ToList();
+
+            // Only fetch values (possibly from Azure Key Vault) once access is actually granted.
+            if (access.Decision == AccessDecision.Allowed)
+            {
+                foreach (var (envVar, secret) in resolved)
+                {
+                    var value = SecretResolver.Resolve(vault, secret, SourceFactory);
+                    env[envVar] = value;
+                    if (vault.GetLink(secret) is not null)
+                    {
+                        redactions.Add(new KeyValuePair<string, string>(secret, value));
+                    }
+                }
+            }
         }
 
         if (access.Decision == AccessDecision.NeedsApproval)

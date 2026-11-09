@@ -149,6 +149,7 @@ public sealed class SecretVault : IDisposable
 
             payload.Secrets = new Dictionary<string, SecretEntry>(payload.Secrets, StringComparer.OrdinalIgnoreCase);
             payload.Policies = new Dictionary<string, AgentPolicy>(payload.Policies, StringComparer.OrdinalIgnoreCase);
+            payload.Sources = new Dictionary<string, SourceConfig>(payload.Sources, StringComparer.OrdinalIgnoreCase);
             var vault = new SecretVault(paths, dek.ToArray(), file, payload, writeLock);
             writeLock = null;
             return vault;
@@ -171,14 +172,74 @@ public sealed class SecretVault : IDisposable
     public SecretInfo? Find(string name) => _payload.Secrets.TryGetValue(name, out var e) ? ToInfo(e) : null;
 
     /// <summary>Only for injecting into a child process or building redaction patterns. Never print this.</summary>
-    public string GetValueForInjection(string name) =>
-        _payload.Secrets.TryGetValue(name, out var e)
-            ? e.Value
+    /// <remarks>Linked secrets have no local value: resolve them with <see cref="SecretResolver"/>.</remarks>
+    public string GetValueForInjection(string name)
+    {
+        var entry = _payload.Secrets.TryGetValue(name, out var e)
+            ? e
             : throw new UnspokenException($"Secret '{name}' not found.", ExitCode.NotFound);
+        return entry.Source is null
+            ? entry.Value
+            : throw new UnspokenException($"'{name}' is linked to an external source and has no local value.");
+    }
 
-    /// <summary>Name/value pairs of every secret, for output redaction.</summary>
+    /// <summary>Name/value pairs of every locally stored secret, for output redaction.</summary>
     public IEnumerable<KeyValuePair<string, string>> AllValuesForRedaction() =>
-        _payload.Secrets.Values.Select(e => new KeyValuePair<string, string>(e.Name, e.Value));
+        _payload.Secrets.Values.Where(e => e.Source is null).Select(e => new KeyValuePair<string, string>(e.Name, e.Value));
+
+    // ---- External sources (Azure Key Vault, ...) ------------------------------------------
+
+    public IReadOnlyDictionary<string, SourceConfig> Sources => _payload.Sources;
+
+    public void SetSource(string name, SourceConfig config)
+    {
+        SecretName.Validate(name);
+        _payload.Sources[name] = config;
+    }
+
+    public bool RemoveSource(string name)
+    {
+        var linked = _payload.Secrets.Values.Where(e => e.Source is not null && Same(e.Source, name)).Select(e => e.Name).ToList();
+        if (linked.Count > 0)
+        {
+            throw new UnspokenException($"Source '{name}' is still used by: {string.Join(", ", linked)}. Remove those first.", ExitCode.Usage);
+        }
+
+        return _payload.Sources.Remove(name);
+    }
+
+    /// <summary>Creates or replaces a secret that points to an external source instead of holding a value.</summary>
+    public void Link(string name, string source, string externalName, string? externalVersion, IEnumerable<string>? tags = null,
+        string? description = null, bool? sensitive = null)
+    {
+        SecretName.Validate(name);
+        if (!_payload.Sources.ContainsKey(source))
+        {
+            throw new UnspokenException($"Unknown source '{source}'. Add it first: unspoken source add ...", ExitCode.NotFound);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        _payload.Secrets.TryGetValue(name, out var existing);
+        _payload.Secrets[name] = new SecretEntry
+        {
+            Name = existing?.Name ?? name,
+            Value = "",
+            Tags = (tags ?? existing?.Tags ?? []).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            Description = description ?? existing?.Description,
+            Sensitive = sensitive ?? existing?.Sensitive ?? false,
+            Created = existing?.Created ?? now,
+            Updated = now,
+            Source = source,
+            ExternalName = externalName,
+            ExternalVersion = externalVersion,
+        };
+    }
+
+    public (string Source, string ExternalName, string? Version)? GetLink(string name)
+    {
+        var e = Entry(name);
+        return e.Source is null ? null : (e.Source, e.ExternalName ?? name, e.ExternalVersion);
+    }
 
     public void Set(string name, string value, IEnumerable<string>? tags = null, string? description = null, bool generated = false,
         bool? sensitive = null)
@@ -403,7 +464,8 @@ public sealed class SecretVault : IDisposable
     }
 
     private static SecretInfo ToInfo(SecretEntry e) =>
-        new(e.Name, e.Tags, e.Description, e.Generated, e.Sensitive, e.Created, e.Updated);
+        new(e.Name, e.Tags, e.Description, e.Generated, e.Sensitive, e.Created, e.Updated,
+            e.Source is null ? null : $"{e.Source}:{e.ExternalName}{(e.ExternalVersion is null ? "" : "@" + e.ExternalVersion)}");
 
     private static readonly TimeSpan RequestLifetime = TimeSpan.FromHours(1);
 

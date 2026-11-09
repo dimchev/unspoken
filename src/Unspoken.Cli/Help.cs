@@ -5,7 +5,7 @@ internal static class Help
     public static int Print()
     {
         Console.Error.Write($"""
-            unspoken {App.Version} - secrets your AI agents can use but never see.
+            unspoken {App.Version} - your AI agents get access, not secrets.
 
             Usage: unspoken <command> [options]
 
@@ -30,6 +30,12 @@ internal static class Help
               config set human-proof password|fido2           fido2 = physical security key (no face recognition)
               config set approval-popup on|off | approval-wait 90s | approval-duration 15m | session 8h
               verify                                          Test your human proof
+
+            Existing vaults (secrets stay there, fetched only when used):
+              source add <name> --azure-keyvault <vault> [--auth azure-cli|managed-identity|service-principal]
+              source list | test <name> | rm <name>
+              link <name> <source>/<secret>[@version]         Link one secret
+              link --all <source> [--prefix p]                Link every secret in the source
 
             AI agents - MCP (recommended):
               mcp install <client>           Connect vscode, claude-code, claude-desktop, cursor, gemini, windsurf, codex

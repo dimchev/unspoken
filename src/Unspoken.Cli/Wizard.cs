@@ -24,7 +24,7 @@ internal static class Wizard
         }
 
         Terminal.Info();
-        Terminal.Info("  Unspoken - secrets your AI agents can use but never see.");
+        Terminal.Info("  Unspoken - your AI agents get access, not secrets.");
         Terminal.Info();
         Terminal.Info($"  Vault folder:   {paths.DataDir}");
         Terminal.Info($"  Unlock storage: {paths.SessionProtection}");

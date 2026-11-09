@@ -1,6 +1,6 @@
 # Unspoken
 
-**Secrets your AI agents can use but never see.**
+**Your AI agents get access, not secrets.**
 
 AI agents (Copilot, Claude, Codex, Cursor, Gemini, local LLMs...) see everything that passes through their tools. Command
 output becomes part of the chat, gets sent to the model provider, and lands in logs and history. "Read the key from
@@ -143,6 +143,35 @@ unspoken config set human-proof fido2
 
 Plain settings live in `config.json`. The human-proof method and its key live in the encrypted vault.
 
+## Use the vaults you already have (Azure Key Vault)
+
+Your secrets can stay in your company's vault. Unspoken links to them and fetches a value **only when an approved run
+needs it**. Policies, approvals, masking and audit work exactly as for local secrets.
+
+```bash
+# 1. Add the vault as a source (human proof required: it decides where credentials are sent)
+unspoken source add kv --azure-keyvault my-company-vault                 # uses your 'az login'
+unspoken source test kv                                                  # signs in, lists names, reads no values
+
+# 2. Link secrets: one, or all of them
+unspoken link prod-db kv/prod-db-password --tag prod --sensitive
+unspoken link --all kv --prefix kv-
+
+# 3. Agents use them like any other secret
+unspoken run -e PGPASSWORD=prod-db -- psql -h db -U app
+```
+
+| `--auth` | When to use | Isolation from agents |
+|---|---|---|
+| `azure-cli` (default) | Your developer machine, after `az login` | **Weak:** an agent with a shell can run `az keyvault secret show` itself |
+| `service-principal` | Recommended. `--tenant`, `--client-id`, `--client-secret-from <unspoken-secret>` | **Strong:** the client secret lives only in Unspoken and is auto-marked sensitive. Agents can't reach the vault on their own. |
+| `managed-identity` | Azure VMs, App Service, Container Apps, build agents | Depends on who else runs on that machine |
+
+The identity needs the **Key Vault Secrets User** role (or `get`/`list` access policies). Unspoken talks to the Key Vault
+REST API directly (no Azure SDK, no extra dependencies). It only accepts `https://*.vault.azure.net` and sovereign-cloud
+equivalents, so a token is never sent anywhere else. Linked values are never written to disk: the vault stores only the
+reference, encrypted.
+
 | Action | Needs |
 |---|---|
 | Use a secret (`run`), list, status, generate a **new** secret | Unlocked vault + policy allows it |
@@ -160,6 +189,7 @@ set <name> [--generate] [--tag t] [--desc d] [--sensitive] [--force] | import <f
 peek <name> [--copy|--here] | check <name>
 policy list|set|rm | protect <name> | unprotect <name> | requests | approve <id> [--for 15m] | deny <id>
 config [set <key> <value> | test human-proof] | verify
+source add|list|test|rm | link <name> <source>/<secret>[@version] | link --all <source>
 run [-e ENV[=name]]... [--tag t] [--timeout 10m] -- <cmd> [args] | audit [--last N] [--json] [--verify]
 mcp [--agent name] | mcp install <client> [--scope user|workspace] [--agent name] | mcp clients | mcp config | guide
 ```
@@ -214,7 +244,7 @@ dotnet publish src/Unspoken.Cli -c Release -r linux-x64 --self-contained -p:Publ
 
 ## Status and roadmap
 
-**0.4.1 preview.** Not independently audited. Windows is tested. **Linux builds but has not been run yet.**
+**0.5.0 preview.** Not independently audited. Windows is tested. **Linux builds but has not been run yet.**
 FIDO2 enrolment/verification against a **real** security key has not been run yet: the verifier is
 tested with real signatures from software authenticators, and the native API binding is tested, but no key has been
 touched. See [docs/HANDOFF.md](docs/HANDOFF.md).
@@ -222,7 +252,8 @@ touched. See [docs/HANDOFF.md](docs/HANDOFF.md).
 Next:
 
 - **Linux verification** (sessions in `$XDG_RUNTIME_DIR`, file modes, `peek` window via terminal emulators, clipboard tools).
-- **Hands-on verification** of FIDO2 keys and the approval pop-up on real hardware.
+- **Full development plan: [docs/ROADMAP.md](docs/ROADMAP.md)** (HTTP broker, MCP gateway, teams, more vault sources, short-lived credentials, ...).
+- **Hands-on verification** of FIDO2 keys, the approval pop-up and Azure Key Vault on real hardware/accounts.
 - **PTY passthrough** for `run`, so interactive programs work.
 - Unlock with a security key (FIDO2 hmac-secret / PRF) instead of the password. Linux kernel keyring for sessions.
 - Native AOT builds, signed releases, `winget` / `apt` packages.

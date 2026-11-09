@@ -282,7 +282,7 @@ internal static class Commands
         Console.WriteLine($"{"NAME".PadRight(width)}  {"UPDATED",-16}  TAGS");
         foreach (var i in items)
         {
-            var flags = (i.Sensitive ? " [sensitive]" : "") + (i.Generated ? " (generated)" : "");
+            var flags = (i.Sensitive ? " [sensitive]" : "") + (i.Generated ? " (generated)" : "") + (i.LinkedTo is null ? "" : $" -> {i.LinkedTo}");
             Console.WriteLine($"{i.Name.PadRight(width)}  {i.Updated.ToLocalTime():yyyy-MM-dd HH:mm}  {string.Join(",", i.Tags)}{flags}");
         }
 

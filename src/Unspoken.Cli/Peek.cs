@@ -87,7 +87,7 @@ internal static class Peek
         string stored;
         using (var vault = ctx.OpenVault(writable: false))
         {
-            stored = vault.GetValueForInjection(name);
+            stored = SecretResolver.Resolve(vault, name, ctx.Broker.SourceFactory);
         }
 
         var guess = Terminal.ReadSecret($"Type the value you expect for '{name}' (hidden): ");
@@ -131,7 +131,7 @@ internal static class Peek
     private static string ReadWithHumanProof(Context ctx, string name, string via)
     {
         using var vault = HumanGate.Open(ctx, $"Viewing '{name}'", writable: false);
-        var value = vault.GetValueForInjection(name);
+        var value = SecretResolver.Resolve(vault, name, ctx.Broker.SourceFactory);
         ctx.Audit.Record("peek", ok: true, secret: name, detail: via);
         return value;
     }

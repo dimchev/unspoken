@@ -149,6 +149,8 @@ internal static class App
                 "deny" => PolicyCommands.Deny(ctx, rest),
                 "mcp" => await McpCommand.RunAsync(ctx, rest).ConfigureAwait(false),
                 "config" => ConfigCommand.Run(ctx, rest),
+                "source" or "sources" => SourceCommands.Source(ctx, rest),
+                "link" => SourceCommands.Link(ctx, rest),
                 "verify" => ConfigCommand.TestProof(ctx),
                 "get" or "show" or "reveal" or "cat" or "print" or "export" => throw new UnspokenException(
                     "Unspoken never prints secret values. Agents: use the MCP tool unspoken_run, or 'unspoken run -e ENV=name -- <command>'. " +

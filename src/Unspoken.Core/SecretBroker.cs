@@ -61,7 +61,11 @@ public sealed record EnvBinding(string EnvVar, string Secret);
 public sealed record PreparedRun(
     IReadOnlyDictionary<string, string> Environment,
     IReadOnlyList<KeyValuePair<string, string>> Redactions,
-    IReadOnlyList<string> Secrets);
+    IReadOnlyList<string> Secrets,
+    IReadOnlyDictionary<string, string>? ExtraEnv = null,
+    IReadOnlyList<string>? Leases = null,
+    IReadOnlyList<string>? AllowedHosts = null,
+    string Sandbox = "proxy");
 
 /// <summary>
 /// The single place where agent requests are checked against policy, so the shell and MCP paths
@@ -74,7 +78,92 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
     public AuditLog Audit { get; } = audit;
 
     /// <summary>How linked secrets reach their external source (replaceable in tests).</summary>
-    public SecretSourceFactory SourceFactory { get; set; } = SecretResolver.DefaultFactory;
+    public SecretSourceFactory SourceFactory { get; set; } = SecretResolver.NoExternalSources;
+
+    /// <summary>How dynamic secrets are minted and revoked (replaceable in tests).</summary>
+    public SecretMinterFactory MinterFactory { get; set; } = SecretResolver.NoMinters;
+
+    /// <summary>Verifies agents whose policy has an attestation rule. Without one, such agents are refused.</summary>
+    public IAgentAttestor? Attestor { get; set; }
+
+    /// <summary>Talks to OAuth servers of remote gateway servers (replaceable in tests).</summary>
+    public HttpClient OAuthHttp { get; set; } = McpOAuth.DefaultHttp;
+
+    /// <summary>Stores fresh OAuth tokens of a gateway server as (sensitive) vault secrets; the caller saves.</summary>
+    public static void StoreOAuthTokens(SecretVault vault, string server, DownstreamServer config, DownstreamOAuth oauth, OAuthTokens tokens)
+    {
+        vault.Set(DownstreamOAuth.AccessSecret(server), tokens.AccessToken, ["mcp", server], $"OAuth access token for gateway server '{server}'",
+            sensitive: true);
+        if (tokens.RefreshToken is { } refresh)
+        {
+            vault.Set(DownstreamOAuth.RefreshSecret(server), refresh, ["mcp", server], $"OAuth refresh token for gateway server '{server}'",
+                sensitive: true);
+        }
+
+        oauth.ExpiresAt = tokens.ExpiresAt;
+        config.OAuth = oauth;
+        config.Headers["Authorization"] = $"Bearer {{{{secret:{DownstreamOAuth.AccessSecret(server)}}}}}";
+        vault.SetDownstream(server, config);
+    }
+
+    /// <summary>Refreshes a gateway server's OAuth token shortly before it expires (needs a refresh token).</summary>
+    private void RefreshOAuthIfDue(string server)
+    {
+        using var vault = OpenVault(writable: true);
+        if (!vault.Downstreams.TryGetValue(server, out var config) || config.OAuth is not { } oauth ||
+            oauth.ExpiresAt is not { } expires || expires > DateTimeOffset.UtcNow.AddMinutes(2))
+        {
+            return;
+        }
+
+        if (!vault.Contains(DownstreamOAuth.RefreshSecret(server)))
+        {
+            throw new UnspokenException($"The sign-in for gateway server '{server}' expired. Sign in again: unspoken gateway login {server}");
+        }
+
+        OAuthTokens tokens;
+        try
+        {
+            tokens = McpOAuth.RefreshAsync(OAuthHttp, oauth, vault.GetValueForInjection(DownstreamOAuth.RefreshSecret(server)), new Uri(config.Url!),
+                CancellationToken.None).GetAwaiter().GetResult();
+        }
+        catch (Exception ex) when (ex is UnspokenException or HttpRequestException or TaskCanceledException)
+        {
+            Audit.Record("gateway", ok: false, detail: $"oauth refresh {server}: {ex.Message}");
+            throw new UnspokenException($"Couldn't renew the sign-in for gateway server '{server}' ({ex.Message}). Sign in again: unspoken gateway login {server}");
+        }
+
+        StoreOAuthTokens(vault, server, config, oauth, tokens);
+        vault.Save();
+        Audit.Record("gateway", ok: true, secret: DownstreamOAuth.AccessSecret(server), detail: $"oauth refresh {server}");
+    }
+
+    private readonly Dictionary<string, AttestationResult> _attested = new(StringComparer.Ordinal);
+
+    /// <summary>Refuses a self-declared agent name that its policy's attestation rule can't confirm (likely spoofed).</summary>
+    private void RequireAttested(SecretVault vault, string agent)
+    {
+        if (vault.EffectivePolicy(agent).Attest is not { } rule)
+        {
+            return;
+        }
+
+        // The calling process tree doesn't change during this process's life (e.g. the MCP server), so check once per rule.
+        var key = string.Join('|', rule.Executables) + "|" + rule.Publisher;
+        if (!_attested.TryGetValue(key, out var result))
+        {
+            result = Attestor?.Check(rule) ?? new AttestationResult(false, "attestation isn't available in this build");
+            _attested[key] = result;
+        }
+
+        if (!result.Verified)
+        {
+            Audit.Record("attest", ok: false, detail: $"agent name '{agent}' not confirmed: {result.Evidence}", agent: agent);
+            throw new UnspokenException(
+                $"Agent '{agent}' could not be verified ({result.Evidence}), so the request was refused. If this really is {agent}, " +
+                "the user can check the rule with 'unspoken policy list'; otherwise something is using its name.", ExitCode.Denied);
+        }
+    }
 
     public void RequireVault()
     {
@@ -124,7 +213,9 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
     }
 
     /// <summary>Resolves, policy-checks and audits a run. Throws Denied / ApprovalRequired / NotFound / Locked.</summary>
-    public PreparedRun PrepareRun(string agent, IEnumerable<EnvBinding> bindings, IEnumerable<string> tags, string command)
+    /// <param name="args">The full command line (program first). With <paramref name="cwd"/> it binds approvals to exactly this command.</param>
+    public PreparedRun PrepareRun(string agent, IEnumerable<EnvBinding> bindings, IEnumerable<string> tags, string command,
+        IReadOnlyList<string>? args = null, string? cwd = null)
     {
         var resolved = new Dictionary<string, string>(StringComparer.Ordinal); // env var -> secret name
         using (var vault = OpenVault(writable: false))
@@ -156,10 +247,17 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
             }
         }
 
-        var prepared = PrepareSecrets(agent, resolved.Values.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), "run", command,
-            $"cmd={command}");
+        var scoped = args is { Count: > 0 } && CommandScoped();
+        var prepared = PrepareSecrets(agent, resolved.Values.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), "run",
+            args is { Count: > 0 } ? ApprovalScope.Display(args[0], args.Skip(1)) : command, $"cmd={command}",
+            scope: scoped ? ApprovalScope.ForRun(args![0], args.Skip(1), cwd ?? Environment.CurrentDirectory) : null);
         var env = resolved.ToDictionary(kv => kv.Key, kv => prepared.Environment[kv.Value], StringComparer.Ordinal);
-        return new PreparedRun(env, prepared.Redactions, prepared.Secrets);
+        foreach (var (key, value) in prepared.ExtraEnv ?? new Dictionary<string, string>())
+        {
+            env.TryAdd(key, value); // explicit bindings win over a dynamic secret's companions (PGUSER, ...)
+        }
+
+        return new PreparedRun(env, prepared.Redactions, prepared.Secrets, prepared.ExtraEnv, prepared.Leases, prepared.AllowedHosts, prepared.Sandbox);
     }
 
     /// <summary>
@@ -168,12 +266,17 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
     /// Returns values keyed by secret name.
     /// </summary>
     public PreparedRun PrepareSecrets(string agent, IReadOnlyList<string> secrets, string action, string label, string detail,
-        Action<SecretVault>? check = null)
+        Action<SecretVault>? check = null, string? scope = null)
     {
         List<KeyValuePair<string, string>> redactions;
+        List<string> allowedHosts;
+        string sandbox;
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var extraEnv = new Dictionary<string, string>(StringComparer.Ordinal);
+        var leases = new List<DynamicLease>();
         AccessResult access;
 
+        SweepExpiredLeases();
         using (var vault = OpenVault(writable: false))
         {
             foreach (var secret in secrets)
@@ -187,6 +290,8 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
                 }
             }
 
+            RequireAttested(vault, agent);
+
             try
             {
                 check?.Invoke(vault);
@@ -197,7 +302,7 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
                 throw;
             }
 
-            access = vault.Evaluate(agent, secrets);
+            access = vault.Evaluate(agent, secrets, scope);
             if (access.Decision == AccessDecision.Denied)
             {
                 Audit.Record(action, ok: false, secret: string.Join(",", secrets), detail: $"denied {detail}", agent: agent);
@@ -206,28 +311,34 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
 
             // Mask every local vault secret, not only the used ones (e.g. a value still sitting in a stray file).
             redactions = vault.AllValuesForRedaction().ToList();
+            allowedHosts = secrets.SelectMany(vault.AllowedHostsOf).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            sandbox = vault.Sandbox;
 
             // Only fetch values (possibly from Azure Key Vault) once access is actually granted.
             if (access.Decision == AccessDecision.Allowed)
             {
-                foreach (var secret in secrets)
+                try
                 {
-                    var value = SecretResolver.Resolve(vault, secret, SourceFactory);
-                    values[secret] = value;
-                    if (vault.GetLink(secret) is not null)
-                    {
-                        redactions.Add(new KeyValuePair<string, string>(secret, value));
-                    }
+                    ResolveAll(vault, agent, secrets, action, detail, values, extraEnv, redactions, leases);
+                }
+                catch
+                {
+                    // A later secret failed: don't leave credentials minted for this call alive.
+                    RecordLeases(leases);
+                    Revoke(leases);
+                    throw;
                 }
             }
         }
+
+        RecordLeases(leases);
 
         if (access.Decision == AccessDecision.NeedsApproval)
         {
             string id;
             using (var vault = OpenVault(writable: true))
             {
-                id = vault.CreateRequest(agent, access.NeedsApprovalFor, label);
+                id = vault.CreateRequest(agent, access.NeedsApprovalFor, label, scope);
                 vault.Save();
             }
 
@@ -235,15 +346,167 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
             Audit.Record("request", ok: true, secret: names, detail: $"id={id} {detail}", agent: agent);
             throw new ApprovalRequiredException(
                 $"Human approval required for: {names}. Ask the user to run 'unspoken approve {id}' in their own terminal, then retry.",
-                id, access.NeedsApprovalFor);
+                id, access.NeedsApprovalFor, scope);
         }
 
         Audit.Record(action, ok: true, secret: secrets.Count > 0 ? string.Join(",", secrets) : null, detail: detail, agent: agent);
-        return new PreparedRun(values, redactions, secrets);
+        return new PreparedRun(values, redactions, secrets, extraEnv, leases.Select(l => l.Id).ToList(), allowedHosts, sandbox);
+    }
+
+    private void ResolveAll(SecretVault vault, string agent, IReadOnlyList<string> secrets, string action, string detail,
+        Dictionary<string, string> values, Dictionary<string, string> extraEnv, List<KeyValuePair<string, string>> redactions,
+        List<DynamicLease> leases)
+    {
+        foreach (var secret in secrets)
+        {
+            try
+            {
+                if (vault.GetDynamic(secret) is { } dynamic)
+                {
+                    var ttl = TimeSpan.FromMinutes(Math.Clamp(dynamic.TtlMinutes, 1, 720));
+                    var minted = MinterFactory(dynamic, vault.GetValueForInjection, SourceLookup(vault)).Mint(ttl);
+                    values[secret] = minted.Value;
+                    redactions.Add(new KeyValuePair<string, string>(secret, minted.Value));
+                    foreach (var (key, value) in minted.Env)
+                    {
+                        extraEnv[key] = value;
+                    }
+
+                    foreach (var (key, value) in minted.SecretEnv ?? new Dictionary<string, string>())
+                    {
+                        extraEnv[key] = value;
+                        redactions.Add(new KeyValuePair<string, string>(secret, value));
+                    }
+
+                    if (minted.Handle is { } handle)
+                    {
+                        leases.Add(new DynamicLease
+                        {
+                            Id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8)), Secret = secret, Handle = handle,
+                            Created = DateTimeOffset.UtcNow, Expires = minted.Expires, Config = dynamic,
+                        });
+                    }
+
+                    Audit.Record("mint", ok: true, secret: secret, detail: $"{dynamic.Kind} until {minted.Expires:HH:mm:ss}Z", agent: agent);
+                    continue;
+                }
+
+                var resolved = SecretResolver.Resolve(vault, secret, SourceFactory);
+                values[secret] = resolved;
+                if (vault.GetLink(secret) is not null)
+                {
+                    redactions.Add(new KeyValuePair<string, string>(secret, resolved));
+                }
+            }
+            catch (UnspokenException ex)
+            {
+                Audit.Record(action, ok: false, secret: secret, detail: $"{detail}: {ex.Message}", agent: agent);
+                throw;
+            }
+        }
+    }
+
+    private static Func<string, SourceConfig?> SourceLookup(SecretVault vault) =>
+        name => vault.Sources.TryGetValue(name, out var c) ? c : null;
+
+    private void RecordLeases(List<DynamicLease> leases)
+    {
+        if (leases.Count == 0)
+        {
+            return;
+        }
+
+        using var vault = OpenVault(writable: true);
+        foreach (var lease in leases.Where(l => !vault.Leases.Any(x => x.Id == l.Id)))
+        {
+            vault.AddLease(lease);
+        }
+
+        vault.Save();
+    }
+
+    /// <summary>Revokes what a run minted (drops temporary logins, revokes Vault leases). Failures stay for the sweep.</summary>
+    public void Release(PreparedRun run)
+    {
+        if (run.Leases is not { Count: > 0 } ids)
+        {
+            return;
+        }
+
+        List<DynamicLease> leases;
+        using (var vault = OpenVault(writable: false))
+        {
+            leases = vault.Leases.Where(l => ids.Contains(l.Id)).ToList();
+        }
+
+        Revoke(leases);
+    }
+
+    public IReadOnlyList<DynamicLease> ActiveLeases()
+    {
+        using var vault = OpenVault(writable: false);
+        return vault.Leases.ToList();
+    }
+
+    /// <summary>Revokes leases past their expiry (left over after a crash or a failed revoke). Returns how many were revoked.</summary>
+    public int SweepExpiredLeases(bool all = false)
+    {
+        List<DynamicLease> due;
+        using (var vault = OpenVault(writable: false))
+        {
+            due = vault.Leases.Where(l => all || l.Expires <= DateTimeOffset.UtcNow).ToList();
+        }
+
+        return due.Count == 0 ? 0 : Revoke(due);
+    }
+
+    private int Revoke(List<DynamicLease> leases)
+    {
+        if (leases.Count == 0)
+        {
+            return 0;
+        }
+
+        var done = new List<string>();
+        using (var vault = OpenVault(writable: false))
+        {
+            foreach (var lease in leases)
+            {
+                try
+                {
+                    MinterFactory(lease.Config, vault.GetValueForInjection, SourceLookup(vault)).Revoke(lease.Handle);
+                    done.Add(lease.Id);
+                    Audit.Record("revoke", ok: true, secret: lease.Secret, detail: lease.Config.Kind);
+                }
+                catch (UnspokenException ex)
+                {
+                    Audit.Record("revoke", ok: false, secret: lease.Secret, detail: $"{lease.Config.Kind}: {ex.Message}");
+                }
+            }
+        }
+
+        if (done.Count > 0)
+        {
+            using var vault = OpenVault(writable: true);
+            foreach (var id in done)
+            {
+                vault.RemoveLease(id);
+            }
+
+            vault.Save();
+        }
+
+        return done.Count;
     }
 
     /// <summary>For tests: replaces the network stack used by the HTTP broker.</summary>
     public HttpMessageHandler? HttpHandler { get; set; }
+
+    private bool CommandScoped()
+    {
+        using var vault = OpenVault(writable: false);
+        return vault.ApprovalScope != ApprovalScope.Secret;
+    }
 
     /// <summary>Policy + approval + audit for one gateway tool call ("server.tool"). Throws Denied / ApprovalRequired.</summary>
     public void AuthorizeTool(string agent, string qualifiedTool)
@@ -252,6 +515,7 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
         AccessResult access;
         using (var vault = OpenVault(writable: false))
         {
+            RequireAttested(vault, agent);
             access = vault.Evaluate(agent, [name]);
         }
 
@@ -284,9 +548,10 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
     /// {{secret:NAME}} filled in, and the values to mask in everything it returns. The human configured this binding
     /// (with human proof), so agent secret policies don't apply here; tool rules apply per call.
     /// </summary>
-    public (DownstreamServer Config, Dictionary<string, string> Env, List<string> Args, List<KeyValuePair<string, string>> Redactions)
-        ResolveDownstream(string server)
+    public (DownstreamServer Config, Dictionary<string, string> Env, List<string> Args, Dictionary<string, string> Headers,
+        List<KeyValuePair<string, string>> Redactions) ResolveDownstream(string server)
     {
+        RefreshOAuthIfDue(server);
         using var vault = OpenVault(writable: false);
         var config = vault.Downstreams.TryGetValue(server, out var c)
             ? c
@@ -313,8 +578,9 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
         }
 
         var args = config.Args.Select(a => HttpBroker.FillPlaceholders(a, Value)).ToList();
+        var headers = config.Headers.ToDictionary(h => h.Key, h => HttpBroker.FillPlaceholders(h.Value, Value), StringComparer.OrdinalIgnoreCase);
         Audit.Record("gateway", ok: true, secret: values.Count > 0 ? string.Join(",", values.Keys) : null, detail: $"start {server}");
-        return (config, env, args, redactions);
+        return (config, env, args, headers, redactions);
     }
 
     /// <summary>
@@ -326,8 +592,10 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
         var destination = HttpBroker.ParseDestination(request.Url);
         var secrets = HttpBroker.ReferencedSecrets(request);
         var label = $"{request.Method.ToUpperInvariant()} {destination.Host}";
-        var prepared = PrepareSecrets(agent, secrets, "http", label, $"{label}{HttpBroker.TemplatePath(request.Url)}",
-            vault => HttpBroker.CheckBindings(destination, secrets.Select(s => (s, vault.AllowedHostsOf(s)))));
+        var prepared = PrepareSecrets(agent, secrets, "http", $"{request.Method.ToUpperInvariant()} {request.Url}",
+            $"{label}{HttpBroker.TemplatePath(request.Url)}",
+            vault => HttpBroker.CheckBindings(destination, secrets.Select(s => (s, vault.AllowedHostsOf(s)))),
+            CommandScoped() ? ApprovalScope.ForHttp(request.Method, request.Url) : null);
         return (HttpBroker.Build(request, prepared.Environment), prepared);
     }
 

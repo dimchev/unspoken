@@ -8,7 +8,7 @@ public static class ToolRunner
     public sealed record Result(int ExitCode, string StdOut, string StdErr);
 
     public static Result Run(string tool, IEnumerable<string> args, string? stdin = null, TimeSpan? timeout = null,
-        bool inheritStdErr = false)
+        bool inheritStdErr = false, IReadOnlyDictionary<string, string>? env = null)
     {
         var psi = new ProcessStartInfo(SecretRunner.ResolveExecutable(tool))
         {
@@ -20,6 +20,11 @@ public static class ToolRunner
         foreach (var arg in args)
         {
             psi.ArgumentList.Add(arg);
+        }
+
+        foreach (var (key, value) in env ?? new Dictionary<string, string>())
+        {
+            psi.Environment[key] = value;
         }
 
         Process process;

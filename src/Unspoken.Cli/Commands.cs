@@ -39,11 +39,23 @@ internal static class Commands
         }
 
         DateTimeOffset until;
+        AuditKeyStatus auditKey;
         try
         {
-            using (SecretVault.Open(ctx.Paths, dek, writable: false))
+            using (var vault = SecretVault.Open(ctx.Paths, dek, writable: true))
             {
-                // Proves the key decrypts the payload before we persist a session.
+                // Proves the key decrypts the payload before we persist a session; also keeps audit.pub honest.
+                auditKey = ctx.Audit.SyncKey(vault);
+                var problems = vault.Hubs.Count > 0 ? Sources.HubClient.RefreshPolicies(vault) : [];
+                foreach (var problem in problems)
+                {
+                    Terminal.Warn($"Organization policy not refreshed: {problem}");
+                }
+
+                if (auditKey == AuditKeyStatus.Created || vault.Hubs.Count > 0)
+                {
+                    vault.Save();
+                }
             }
 
             until = DateTimeOffset.Now + duration;
@@ -55,6 +67,12 @@ internal static class Commands
         }
 
         ctx.Audit.Record("unlock", ok: true, detail: $"for={Duration.Format(duration)}");
+        if (auditKey == AuditKeyStatus.Replaced)
+        {
+            ctx.Audit.Record("audit-key", ok: false, detail: "audit.pub held a different key; restored");
+            Terminal.Warn("The audit log's public key file had been replaced (by another program?). It's restored; entries written " +
+                          "meanwhile may be unreadable. Check 'unspoken audit'.");
+        }
         Terminal.Info($"Unlocked until {until:yyyy-MM-dd HH:mm} ({Duration.Format(duration)}). Agents can now use secrets.");
         Terminal.Info("Lock early any time with: unspoken lock");
         return 0;
@@ -137,24 +155,7 @@ internal static class Commands
 
         try
         {
-            string value;
-            var generated = a.Has("--generate");
-            if (generated)
-            {
-                var length = int.TryParse(a.Get("--length") ?? "32", NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : -1;
-                value = SecretGenerator.Generate(length, a.Get("--charset") ?? "alnum");
-            }
-            else if (Console.IsInputRedirected)
-            {
-                value = Terminal.ReadAllStdin(StdinTimeout);
-            }
-            else
-            {
-                var typed = Terminal.ReadSecret($"Value for '{name}' (hidden, paste is fine): ");
-                value = new string(typed);
-                Array.Clear(typed);
-            }
-
+            var (value, generated) = ReadValue(a, name);
             var tags = a.GetAll("--tag");
             using var vault = gateKey is null ? ctx.OpenVault(writable: true) : SecretVault.Open(ctx.Paths, gateKey, writable: true);
             vault.Set(name, value, tags.Count > 0 ? tags : null, a.Get("--desc"), generated, a.Has("--sensitive") ? true : null);
@@ -189,6 +190,31 @@ internal static class Commands
             {
                 CryptographicOperations.ZeroMemory(gateKey);
             }
+        }
+    }
+
+    /// <summary>--generate [--length] [--charset], piped stdin, or typed hidden. Never an argument.</summary>
+    internal static (string Value, bool Generated) ReadValue(ParsedArgs a, string name)
+    {
+        if (a.Has("--generate"))
+        {
+            var length = int.TryParse(a.Get("--length") ?? "32", NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : -1;
+            return (SecretGenerator.Generate(length, a.Get("--charset") ?? "alnum"), true);
+        }
+
+        if (Console.IsInputRedirected)
+        {
+            return (Terminal.ReadAllStdin(StdinTimeout), false);
+        }
+
+        var typed = Terminal.ReadSecret($"Value for '{name}' (hidden, paste is fine): ");
+        try
+        {
+            return (new string(typed), false);
+        }
+        finally
+        {
+            Array.Clear(typed);
         }
     }
 
@@ -329,11 +355,17 @@ internal static class Commands
 
     public static async Task<int> RunAsync(Context ctx, string[] rest)
     {
-        var a = ParsedArgs.Parse(rest, ["--env", "--tag", "--timeout"], [], restStartsAtFirstPositional: true);
+        var a = ParsedArgs.Parse(rest, ["--env", "--tag", "--timeout", "--sandbox"], ["--tty"], restStartsAtFirstPositional: true);
         if (a.Rest.Count == 0)
         {
             throw new UnspokenException(
-                "Usage: unspoken run [-e ENV[=secret-name]]... [--tag t] [--timeout 10m] -- <command> [args...]", ExitCode.Usage);
+                "Usage: unspoken run [-e ENV[=secret-name]]... [--tag t] [--timeout 10m] [--tty] [--sandbox proxy|offline] -- <command> [args...]",
+                ExitCode.Usage);
+        }
+
+        if (a.Has("--tty") && (Console.IsInputRedirected || Console.IsOutputRedirected))
+        {
+            throw new UnspokenException("--tty is for interactive programs in a terminal; stdin and stdout must not be redirected.", ExitCode.Usage);
         }
 
         var bindings = a.GetAll("--env").Select(spec =>
@@ -343,12 +375,40 @@ internal static class Commands
         }).ToList();
 
         var prepared = await ApprovalFlow.PrepareAsync(ctx.Broker, AgentName.FromEnvironment(), bindings, a.GetAll("--tag"),
-            Path.GetFileName(a.Rest[0])).ConfigureAwait(false);
+            Path.GetFileName(a.Rest[0]), argv: a.Rest, cwd: Environment.CurrentDirectory).ConfigureAwait(false);
 
         Console.CancelKeyPress += (_, e) => e.Cancel = true; // the child receives Ctrl+C itself
-        var result = await SecretRunner.RunAsync(a.Rest[0], a.Rest.Skip(1).ToList(), prepared.Environment, prepared.Redactions,
-            Console.Out, Console.Error,
-            new RunOptions { Timeout = a.Get("--timeout") is { } t ? Duration.Parse(t) : null }).ConfigureAwait(false);
+        RunResult result;
+        try
+        {
+            var mode = Sandbox.Effective(Sandbox.Parse(prepared.Sandbox), a.Get("--sandbox"));
+            var timeout = a.Get("--timeout") is { } t ? Duration.Parse(t) : (TimeSpan?)null;
+            if (a.Has("--tty"))
+            {
+                await using var proxy = Sandbox.StartProxy(mode, prepared);
+                var env = new Dictionary<string, string>(prepared.Environment, StringComparer.Ordinal);
+                foreach (var (key, value) in proxy?.Environment() ?? new Dictionary<string, string>())
+                {
+                    env[key] = value;
+                }
+
+                result = await PtyRunner.RunAsync(a.Rest[0], a.Rest.Skip(1).ToList(), env, prepared.Redactions, Console.Out, input: null, timeout,
+                    offline: mode == SandboxMode.Offline).ConfigureAwait(false);
+                if (proxy is not null)
+                {
+                    Sandbox.ReportRefused(proxy, prepared, Console.Error);
+                }
+            }
+            else
+            {
+                result = await Sandbox.RunAsync(mode, a.Rest[0], a.Rest.Skip(1).ToList(), prepared, Console.Out, Console.Error,
+                    new RunOptions { Timeout = timeout, Started = ChildJob.Assign }).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            ctx.Broker.Release(prepared);
+        }
 
         if (result.TimedOut)
         {
@@ -375,10 +435,24 @@ internal static class Commands
         }
 
         var last = int.TryParse(a.Get("--last") ?? "20", NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 20;
-        var entries = ctx.Audit.ReadAll().TakeLast(last).ToList();
+        IReadOnlyList<AuditEntry> entries = ctx.Audit.ReadAll().TakeLast(last).ToList();
+        var locked = false;
+        if (entries.Any(e => e.Enc is not null))
+        {
+            try
+            {
+                using var vault = ctx.OpenVault(writable: false);
+                entries = AuditLog.Decrypt(entries, vault);
+            }
+            catch (UnspokenException ex) when (ex.Code == ExitCode.Locked)
+            {
+                locked = true;
+            }
+        }
+
         if (a.Has("--json"))
         {
-            Console.WriteLine(JsonSerializer.Serialize(entries, UnspokenJson.Default.ListAuditEntry));
+            Console.WriteLine(JsonSerializer.Serialize(entries.ToList(), UnspokenJson.Default.ListAuditEntry));
             return 0;
         }
 
@@ -388,7 +462,13 @@ internal static class Commands
                 ? t.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
                 : e.Ts;
             var who = e.Agent is null ? e.User : $"{e.User}/{e.Agent}";
-            Console.WriteLine($"{ts}  {(e.Ok ? "ok  " : "FAIL")}  {e.Action,-8} {e.Secret ?? "-",-24} {who,-24} {e.Detail}");
+            var detail = e.Enc is not null && e.Secret is null && e.Detail is null && e.Agent is null ? "[encrypted]" : e.Detail;
+            Console.WriteLine($"{ts}  {(e.Ok ? "ok  " : "FAIL")}  {e.Action,-8} {e.Secret ?? "-",-24} {who,-24} {detail}");
+        }
+
+        if (locked)
+        {
+            Terminal.Info("Secret names, details and agents are encrypted. Unlock to read them: unspoken unlock");
         }
 
         return 0;

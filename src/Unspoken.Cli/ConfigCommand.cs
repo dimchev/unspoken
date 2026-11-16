@@ -38,16 +38,22 @@ internal static class ConfigCommand
         Console.WriteLine($"approval-duration  {Duration.Format(TimeSpan.FromMinutes(c.ApprovalMinutes))}");
 
         string proof;
+        string scope;
+        string sandbox;
         try
         {
             using var vault = ctx.OpenVault(writable: false);
             proof = vault.HumanProof.Method;
+            scope = vault.ApprovalScope;
+            sandbox = vault.Sandbox;
         }
         catch (UnspokenException)
         {
-            proof = "(unlock to see)";
+            proof = scope = sandbox = "(unlock to see)";
         }
 
+        Console.WriteLine($"approval-scope     {scope}");
+        Console.WriteLine($"sandbox            {sandbox}");
         Console.WriteLine($"human-proof        {proof}");
         Console.WriteLine();
         Console.WriteLine("Human-proof methods on this machine:");
@@ -65,6 +71,46 @@ internal static class ConfigCommand
         if (key == "human-proof")
         {
             return SetHumanProof(ctx, value.ToLowerInvariant());
+        }
+
+        if (key == "approval-scope")
+        {
+            var scope = value.ToLowerInvariant();
+            using var vault = scope == ApprovalScope.Secret
+                ? HumanGate.Open(ctx, "Letting approvals cover any use of a secret (not just the approved command)", writable: true)
+                : ctx.OpenVault(writable: true);
+            vault.ApprovalScope = scope;
+            vault.RevokeGrants(); // existing approvals were given under the old rule
+            vault.Save();
+            ctx.Audit.Record("config", ok: true, detail: $"approval-scope={scope}");
+            Terminal.Info(scope == ApprovalScope.Command
+                ? "Approvals now cover only the exact command (program, arguments, folder) or HTTP request."
+                : "Approvals now cover any use of the approved secrets until they expire.");
+            return 0;
+        }
+
+        if (key == "sandbox")
+        {
+            var mode = Sandbox.Parse(value);
+            SandboxMode current;
+            using (var check = ctx.OpenVault(writable: false))
+            {
+                current = Sandbox.Parse(check.Sandbox);
+            }
+
+            using var vault = mode < current
+                ? HumanGate.Open(ctx, $"Loosening the sandbox for commands that hold secrets to '{Sandbox.Name(mode)}'", writable: true)
+                : ctx.OpenVault(writable: true);
+            vault.Sandbox = Sandbox.Name(mode);
+            vault.Save();
+            ctx.Audit.Record("config", ok: true, detail: $"sandbox={Sandbox.Name(mode)}");
+            Terminal.Info(mode switch
+            {
+                SandboxMode.Proxy => "Commands holding secrets may only reach the hosts those secrets are bound to (HTTPS via a local proxy).",
+                SandboxMode.Offline => "Commands holding secrets run without any network access.",
+                _ => "Commands holding secrets may connect anywhere.",
+            });
+            return 0;
         }
 
         var c = ConfigStore.Load(ctx.Paths);
@@ -133,6 +179,9 @@ internal static class ConfigCommand
           unspoken config set approval-popup on|off        Pop up an approval window when an agent needs approval
           unspoken config set approval-wait 90s            How long the agent's call waits for that window
           unspoken config set approval-duration 15m        How long an approval lasts
+          unspoken config set approval-scope command|secret   What an approval covers: the exact command, or any use [secret: human proof]
+          unspoken config set sandbox proxy|offline|none   Where commands holding secrets may connect: bound hosts only (default),
+                                                           nowhere, or anywhere [loosening: human proof]
           unspoken config set human-proof password|fido2   fido2 = physical security key (USB/NFC/BLE)
           unspoken config test human-proof                 Try your human proof now
         """;

@@ -4,7 +4,8 @@ using Unspoken.Core;
 namespace Unspoken.Cli;
 
 internal delegate Task<IMcpConnection> McpConnector(string server, DownstreamServer config, IReadOnlyDictionary<string, string> env,
-    IReadOnlyList<string> args, IReadOnlyList<KeyValuePair<string, string>> redactions, CancellationToken cancellationToken);
+    IReadOnlyList<string> args, IReadOnlyDictionary<string, string> headers, IReadOnlyList<KeyValuePair<string, string>> redactions,
+    CancellationToken cancellationToken);
 
 /// <summary>
 /// Fronts the user's other MCP servers: starts them with secrets from the vault (so no tokens live in mcp.json),
@@ -99,6 +100,11 @@ internal sealed class McpGateway(SecretBroker broker, McpConnector? connector = 
     /// <summary>Forwards a tool call (already authorized) and returns the downstream result with all secrets masked.</summary>
     public async Task<JsonNode> CallAsync(string server, string tool, JsonObject? arguments, CancellationToken cancellationToken)
     {
+        if (_running.TryGetValue(server, out var expiring) && expiring.ExpiresAt is { } expires && expires <= DateTimeOffset.UtcNow.AddMinutes(2))
+        {
+            await expiring.Connection.DisposeAsync().ConfigureAwait(false); // reconnect: starting refreshes the token first
+        }
+
         if (!_running.TryGetValue(server, out var running) || !running.Connection.IsAlive)
         {
             await EnsureStartedAsync(cancellationToken).ConfigureAwait(false);
@@ -158,8 +164,8 @@ internal sealed class McpGateway(SecretBroker broker, McpConnector? connector = 
 
     private async Task<Running> StartAsync(string name, CancellationToken cancellationToken)
     {
-        var (config, env, args, redactions) = broker.ResolveDownstream(name);
-        var connection = await (connector ?? DefaultConnector)(name, config, env, args, redactions, cancellationToken).ConfigureAwait(false);
+        var (config, env, args, headers, redactions) = broker.ResolveDownstream(name);
+        var connection = await (connector ?? DefaultConnector)(name, config, env, args, headers, redactions, cancellationToken).ConfigureAwait(false);
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -193,7 +199,7 @@ internal sealed class McpGateway(SecretBroker broker, McpConnector? connector = 
                 }
             }
 
-            return new Running(connection, tools, redactions);
+            return new Running(connection, tools, redactions, config.OAuth?.ExpiresAt);
         }
         catch
         {
@@ -203,8 +209,14 @@ internal sealed class McpGateway(SecretBroker broker, McpConnector? connector = 
     }
 
     private static Task<IMcpConnection> DefaultConnector(string server, DownstreamServer config, IReadOnlyDictionary<string, string> env,
-        IReadOnlyList<string> args, IReadOnlyList<KeyValuePair<string, string>> redactions, CancellationToken cancellationToken) =>
-        Task.FromResult<IMcpConnection>(StdioMcpConnection.Start(server, config.Command, args, env, config.Cwd, redactions));
+        IReadOnlyList<string> args, IReadOnlyDictionary<string, string> headers, IReadOnlyList<KeyValuePair<string, string>> redactions,
+        CancellationToken cancellationToken) =>
+        Task.FromResult<IMcpConnection>(config.IsRemote
+            ? config.Transport == "sse"
+                ? new SseMcpConnection(server, new Uri(config.Url!), headers, redactions)
+                : new HttpMcpConnection(server, new Uri(config.Url!), headers, redactions)
+            : StdioMcpConnection.Start(server, config.Command, args, env, config.Cwd, redactions));
 
-    private sealed record Running(IMcpConnection Connection, List<JsonObject> Tools, List<KeyValuePair<string, string>> Redactions);
+    private sealed record Running(IMcpConnection Connection, List<JsonObject> Tools, List<KeyValuePair<string, string>> Redactions,
+        DateTimeOffset? ExpiresAt);
 }

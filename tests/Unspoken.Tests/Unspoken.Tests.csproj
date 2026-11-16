@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Unspoken.Core\Unspoken.Core.csproj" />
+    <ProjectReference Include="..\..\src\Unspoken.Sources\Unspoken.Sources.csproj" />
     <ProjectReference Include="..\..\src\Unspoken.Cli\Unspoken.Cli.csproj" />
   </ItemGroup>
 

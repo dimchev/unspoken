@@ -38,7 +38,7 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
             {
                 message = JsonNode.Parse(line) as JsonObject;
             }
-            catch (JsonException)
+            catch (Exception ex) when (ex is JsonException or ArgumentException) // ArgumentException: invalid UTF-16 in the line
             {
                 await SendErrorAsync(null, -32700, "Parse error").ConfigureAwait(false);
                 continue;
@@ -285,14 +285,23 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
 
         var cwd = TryGetString(args["cwd"], out var c) ? c : null;
         var timeout = args["timeoutSeconds"] is JsonValue tv && tv.TryGetValue<int>(out var secs) ? Math.Clamp(secs, 1, 1800) : 120;
+        var sandbox = TryGetString(args["sandbox"], out var sb) ? sb : null;
 
         var prepared = await ApprovalFlow.PrepareAsync(broker, _agent, bindings, tags, Path.GetFileName(command),
-            openApprovalWindow, cancellationToken).ConfigureAwait(false);
+            openApprovalWindow, cancellationToken, argv: [command, .. arguments], cwd: cwd ?? Environment.CurrentDirectory).ConfigureAwait(false);
         var stdout = new TailBuffer(MaxStdout);
         var stderr = new TailBuffer(MaxStderr);
-        var result = await SecretRunner.RunAsync(command, arguments, prepared.Environment, prepared.Redactions, stdout, stderr,
-            new RunOptions { InheritStdin = false, WorkingDirectory = cwd, Timeout = TimeSpan.FromSeconds(timeout) },
-            cancellationToken).ConfigureAwait(false);
+        RunResult result;
+        try
+        {
+            result = await Sandbox.RunAsync(Sandbox.Effective(Sandbox.Parse(prepared.Sandbox), sandbox), command, arguments, prepared, stdout, stderr,
+                new RunOptions { InheritStdin = false, WorkingDirectory = cwd, Timeout = TimeSpan.FromSeconds(timeout), Started = ChildJob.Assign },
+                cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            broker.Release(prepared);
+        }
 
         var outText = stdout.ToString();
         var errText = stderr.ToString();
@@ -504,7 +513,8 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
                 },
                 "tags": { "type": "array", "items": { "type": "string" }, "description": "Also inject every allowed secret with these tags, as UPPER_SNAKE_CASE env vars" },
                 "cwd": { "type": "string", "description": "Working directory (default: the server's working directory)" },
-                "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 1800, "default": 120 }
+                "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 1800, "default": 120 },
+                "sandbox": { "type": "string", "enum": ["proxy", "offline"], "description": "Optional, stricter than the user's setting only: 'offline' = no network at all (for local tools). By default HTTPS may only reach hosts the injected secrets are bound to." }
               },
               "required": ["command"]
             },

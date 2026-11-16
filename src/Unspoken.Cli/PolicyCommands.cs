@@ -67,7 +67,7 @@ internal static class PolicyCommands
             Console.WriteLine("Active approvals:");
             foreach (var g in grants)
             {
-                Console.WriteLine($"  {g.Agent} -> {g.Secret} until {g.Expires.ToLocalTime():HH:mm}");
+                Console.WriteLine($"  {g.Agent} -> {g.Secret} until {g.Expires.ToLocalTime():HH:mm}{(g.Scope is null ? "" : "  (one exact command)")}");
             }
         }
 
@@ -81,10 +81,10 @@ internal static class PolicyCommands
 
     public static int Approve(Context ctx, string[] rest)
     {
-        var a = ParsedArgs.Parse(rest, ["--for"], ["--window-child"]);
+        var a = ParsedArgs.Parse(rest, ["--for"], ["--window-child", "--any-command"]);
         if (a.Positionals.Count != 1)
         {
-            throw new UnspokenException("Usage: unspoken approve <id> [--for 15m]", ExitCode.Usage);
+            throw new UnspokenException("Usage: unspoken approve <id> [--for 15m] [--any-command]", ExitCode.Usage);
         }
 
         if (a.Has("--window-child"))
@@ -99,17 +99,19 @@ internal static class PolicyCommands
                       ?? throw new UnspokenException($"No pending request '{id}' (requests expire after 1 hour).", ExitCode.NotFound);
 
         Terminal.Info($"Agent '{request.Agent}' wants to use: {string.Join(", ", request.Secrets)}  (command: {request.Command ?? "-"})");
-        if (!Terminal.Confirm($"Allow this for {Duration.Format(duration)}?", defaultYes: false))
+        var anyCommand = a.Has("--any-command") || request.Scope is null;
+        var what = anyCommand ? "any use of these secrets" : "exactly this command";
+        if (!Terminal.Confirm($"Allow {what} for {Duration.Format(duration)}?", defaultYes: false))
         {
             Terminal.Info("Not approved.");
             return (int)ExitCode.Denied;
         }
 
-        vault.Approve(id, duration);
+        vault.Approve(id, duration, anyCommand);
         vault.Save();
         ctx.Audit.Record("approve", ok: true, secret: string.Join(",", request.Secrets),
-            detail: $"id={id} for={Duration.Format(duration)}", agent: request.Agent);
-        Terminal.Info($"Approved for {Duration.Format(duration)}. Tell your agent to retry.");
+            detail: $"id={id} for={Duration.Format(duration)}{(anyCommand && request.Scope is not null ? " any-command" : "")}", agent: request.Agent);
+        Terminal.Info($"Approved {what} for {Duration.Format(duration)}. Tell your agent to retry.");
         return 0;
     }
 
@@ -154,6 +156,11 @@ internal static class PolicyCommands
             Console.WriteLine($"  approve: {Show(p.Approve)}");
             Console.WriteLine($"  create:  {(p.CanCreate ? "yes" : "no")}");
             Console.WriteLine($"  tools allow: {Show(p.ToolAllow)}   deny: {Show(p.ToolDeny)}   approve: {Show(p.ToolApprove)}");
+            if (p.Attest is { } attest)
+            {
+                Console.WriteLine($"  attest:  must run under {string.Join(" / ", attest.Executables)}" +
+                                  (attest.Publisher is null ? "" : $", signed by {attest.Publisher} (Windows)"));
+            }
         }
 
         Terminal.Info("Agents without their own policy use 'default'. Secrets marked sensitive always need approval.");
@@ -164,7 +171,8 @@ internal static class PolicyCommands
 
     private static int SetPolicy(Context ctx, string[] rest)
     {
-        var a = ParsedArgs.Parse(rest, ["--allow", "--deny", "--approve", "--create", "--tool-allow", "--tool-deny", "--tool-approve"], ["--reset"]);
+        var a = ParsedArgs.Parse(rest, ["--allow", "--deny", "--approve", "--create", "--tool-allow", "--tool-deny", "--tool-approve",
+            "--attest", "--attest-exe", "--attest-publisher"], ["--reset"]);
         if (a.Positionals.Count != 1)
         {
             throw new UnspokenException(PolicyUsage, ExitCode.Usage);
@@ -214,6 +222,21 @@ internal static class PolicyCommands
                 "no" or "false" or "off" => false,
                 _ => throw new UnspokenException("--create takes yes or no.", ExitCode.Usage),
             };
+        }
+
+        if (a.Get("--attest") is { } preset)
+        {
+            policy.Attest = AttestationPresets.Get(preset);
+        }
+
+        if (a.Get("--attest-exe") is not null)
+        {
+            policy.Attest = new AgentAttestation { Executables = a.GetAll("--attest-exe"), Publisher = a.Get("--attest-publisher") };
+        }
+        else if (a.Get("--attest-publisher") is { } publisher)
+        {
+            (policy.Attest ?? throw new UnspokenException("--attest-publisher needs --attest-exe (or --attest vscode).", ExitCode.Usage))
+                .Publisher = publisher;
         }
 
         vault.SetPolicy(agent, policy);

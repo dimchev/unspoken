@@ -151,6 +151,8 @@ public sealed class SecretVault : IDisposable
             payload.Policies = new Dictionary<string, AgentPolicy>(payload.Policies, StringComparer.OrdinalIgnoreCase);
             payload.Sources = new Dictionary<string, SourceConfig>(payload.Sources, StringComparer.OrdinalIgnoreCase);
             payload.Downstreams = new Dictionary<string, DownstreamServer>(payload.Downstreams, StringComparer.OrdinalIgnoreCase);
+            payload.Teams = new Dictionary<string, TeamLink>(payload.Teams, StringComparer.OrdinalIgnoreCase);
+            payload.Hubs = new Dictionary<string, HubLogin>(payload.Hubs, StringComparer.OrdinalIgnoreCase);
             var vault = new SecretVault(paths, dek.ToArray(), file, payload, writeLock);
             writeLock = null;
             return vault;
@@ -179,6 +181,11 @@ public sealed class SecretVault : IDisposable
         var entry = _payload.Secrets.TryGetValue(name, out var e)
             ? e
             : throw new UnspokenException($"Secret '{name}' not found.", ExitCode.NotFound);
+        if (entry.Dynamic is not null)
+        {
+            throw new UnspokenException($"'{name}' is a dynamic secret, minted per use by 'run' or 'http'; it can't be used here.", ExitCode.Usage);
+        }
+
         return entry.Source is null
             ? entry.Value
             : throw new UnspokenException($"'{name}' is linked to an external source and has no local value.");
@@ -186,7 +193,41 @@ public sealed class SecretVault : IDisposable
 
     /// <summary>Name/value pairs of every locally stored secret, for output redaction.</summary>
     public IEnumerable<KeyValuePair<string, string>> AllValuesForRedaction() =>
-        _payload.Secrets.Values.Where(e => e.Source is null).Select(e => new KeyValuePair<string, string>(e.Name, e.Value));
+        _payload.Secrets.Values.Where(e => e.Source is null && e.Dynamic is null).Select(e => new KeyValuePair<string, string>(e.Name, e.Value));
+
+    // ---- Dynamic secrets and their leases ---------------------------------------------------
+
+    /// <summary>Creates or replaces a dynamic secret (loosening: callers must require human proof).</summary>
+    public void SetDynamic(string name, DynamicConfig config, IEnumerable<string>? tags = null, string? description = null, bool? sensitive = null)
+    {
+        SecretName.Validate(name);
+        if (config.CredentialRef is { } credential && (!Contains(credential) || GetLink(credential) is not null || Entry(credential).Dynamic is not null))
+        {
+            throw new UnspokenException($"'{credential}' must be a local Unspoken secret holding the minting credential.", ExitCode.NotFound);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        _payload.Secrets.TryGetValue(name, out var existing);
+        _payload.Secrets[name] = new SecretEntry
+        {
+            Name = existing?.Name ?? name,
+            Tags = (tags ?? existing?.Tags ?? []).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            Description = description ?? existing?.Description,
+            Sensitive = sensitive ?? existing?.Sensitive ?? false,
+            Created = existing?.Created ?? now,
+            Updated = now,
+            AllowedHosts = existing?.AllowedHosts ?? [],
+            Dynamic = config,
+        };
+    }
+
+    public DynamicConfig? GetDynamic(string name) => Entry(name).Dynamic;
+
+    public IReadOnlyList<DynamicLease> Leases => _payload.Leases;
+
+    public void AddLease(DynamicLease lease) => _payload.Leases.Add(lease);
+
+    public bool RemoveLease(string id) => _payload.Leases.RemoveAll(l => l.Id == id) > 0;
 
     // ---- External sources (Azure Key Vault, ...) ------------------------------------------
 
@@ -282,11 +323,47 @@ public sealed class SecretVault : IDisposable
 
     public IReadOnlyDictionary<string, AgentPolicy> Policies => _payload.Policies;
 
-    /// <summary>The agent's own policy, else the "default" policy, else allow-all.</summary>
-    public AgentPolicy EffectivePolicy(string agent) =>
-        _payload.Policies.TryGetValue(agent, out var own) ? own
-        : _payload.Policies.TryGetValue(AgentName.Default, out var fallback) ? fallback
-        : new AgentPolicy();
+    /// <summary>
+    /// The agent's own policy (else "default", else allow-all), tightened by the organization baselines of every Hub this
+    /// device is signed in to: their denials and approvals are added, and they can forbid creating secrets or require
+    /// attestation. They never widen anything.
+    /// </summary>
+    public AgentPolicy EffectivePolicy(string agent)
+    {
+        var local = _payload.Policies.TryGetValue(agent, out var own) ? own
+            : _payload.Policies.TryGetValue(AgentName.Default, out var fallback) ? fallback
+            : new AgentPolicy();
+        var org = _payload.Hubs.Values.Select(h => h.Policy).OfType<OrgPolicy>()
+            .SelectMany(p => new[] { p.Agents.GetValueOrDefault(agent), p.Agents.GetValueOrDefault("*") })
+            .OfType<OrgAgentPolicy>()
+            .ToList();
+        if (org.Count == 0)
+        {
+            return local;
+        }
+
+        return new AgentPolicy
+        {
+            Allow = [.. local.Allow],
+            Deny = [.. local.Deny.Concat(org.SelectMany(o => o.Deny)).Distinct(StringComparer.OrdinalIgnoreCase)],
+            Approve = [.. local.Approve.Concat(org.SelectMany(o => o.Approve)).Distinct(StringComparer.OrdinalIgnoreCase)],
+            CanCreate = local.CanCreate && org.All(o => o.CanCreate),
+            ToolAllow = [.. local.ToolAllow],
+            ToolDeny = [.. local.ToolDeny.Concat(org.SelectMany(o => o.ToolDeny)).Distinct(StringComparer.OrdinalIgnoreCase)],
+            ToolApprove = [.. local.ToolApprove.Concat(org.SelectMany(o => o.ToolApprove)).Distinct(StringComparer.OrdinalIgnoreCase)],
+            // The organization's attestation rule wins: it's the one the organization can rely on.
+            Attest = org.Select(o => o.Attest).OfType<AgentAttestation>().FirstOrDefault() ?? local.Attest,
+        };
+    }
+
+    /// <summary>Stores the baseline last fetched from a Hub this device is signed in to.</summary>
+    public void SetOrgPolicy(string hubUrl, OrgPolicy policy)
+    {
+        if (_payload.Hubs.TryGetValue(hubUrl, out var login))
+        {
+            login.Policy = policy;
+        }
+    }
 
     public void SetPolicy(string agent, AgentPolicy policy) => _payload.Policies[agent] = policy;
 
@@ -306,7 +383,7 @@ public sealed class SecretVault : IDisposable
         return (e.Sensitive || Matches(EffectivePolicy(agent).Approve, e)) && !HasGrant(agent, e.Name);
     }
 
-    public AccessResult Evaluate(string agent, IEnumerable<string> names)
+    public AccessResult Evaluate(string agent, IEnumerable<string> names, string? scope = null)
     {
         var policy = EffectivePolicy(agent);
         var needsApproval = new List<string>();
@@ -326,7 +403,7 @@ public sealed class SecretVault : IDisposable
                     return new AccessResult(AccessDecision.Denied, $"Tool '{tool}' is not on agent '{agent}''s tool allow list.", []);
                 }
 
-                if (MatchesName(policy.ToolApprove, tool) && !HasGrant(agent, name))
+                if (MatchesName(policy.ToolApprove, tool) && !HasGrant(agent, name, scope))
                 {
                     needsApproval.Add(name);
                 }
@@ -345,7 +422,7 @@ public sealed class SecretVault : IDisposable
                 return new AccessResult(AccessDecision.Denied, $"Secret '{e.Name}' is not on agent '{agent}''s allow list.", []);
             }
 
-            if ((e.Sensitive || Matches(policy.Approve, e)) && !HasGrant(agent, e.Name))
+            if ((e.Sensitive || Matches(policy.Approve, e)) && !HasGrant(agent, e.Name, scope))
             {
                 needsApproval.Add(e.Name);
             }
@@ -371,11 +448,11 @@ public sealed class SecretVault : IDisposable
     }
 
     /// <summary>Records an approval request (or returns the id of an identical pending one).</summary>
-    public string CreateRequest(string agent, IReadOnlyList<string> secrets, string? command)
+    public string CreateRequest(string agent, IReadOnlyList<string> secrets, string? command, string? scope = null)
     {
         PruneExpired();
         var existing = _payload.Requests.FirstOrDefault(r =>
-            Same(r.Agent, agent) && r.Secrets.Order(StringComparer.OrdinalIgnoreCase)
+            Same(r.Agent, agent) && r.Scope == scope && r.Secrets.Order(StringComparer.OrdinalIgnoreCase)
                 .SequenceEqual(secrets.Order(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase));
         if (existing is not null)
         {
@@ -390,6 +467,7 @@ public sealed class SecretVault : IDisposable
             Secrets = secrets.ToList(),
             Command = command,
             Created = DateTimeOffset.UtcNow,
+            Scope = scope,
         });
         return id;
     }
@@ -400,14 +478,16 @@ public sealed class SecretVault : IDisposable
         return _payload.Requests.FirstOrDefault(r => Same(r.Id, id));
     }
 
-    public AccessRequest Approve(string id, TimeSpan duration)
+    /// <param name="anyCommand">Approve every use of the secrets, not only the exact command the request was for.</param>
+    public AccessRequest Approve(string id, TimeSpan duration, bool anyCommand = false)
     {
         var request = FindRequest(id) ?? throw new UnspokenException($"No pending request '{id}'.", ExitCode.NotFound);
         var expires = DateTimeOffset.UtcNow + duration;
+        var scope = anyCommand ? null : request.Scope;
         foreach (var secret in request.Secrets)
         {
-            _payload.Grants.RemoveAll(g => Same(g.Agent, request.Agent) && Same(g.Secret, secret));
-            _payload.Grants.Add(new AccessGrant { Agent = request.Agent, Secret = secret, Expires = expires });
+            _payload.Grants.RemoveAll(g => Same(g.Agent, request.Agent) && Same(g.Secret, secret) && g.Scope == scope);
+            _payload.Grants.Add(new AccessGrant { Agent = request.Agent, Secret = secret, Expires = expires, Scope = scope });
         }
 
         _payload.Requests.Remove(request);
@@ -426,9 +506,13 @@ public sealed class SecretVault : IDisposable
     public void SetDownstream(string name, DownstreamServer server)
     {
         DownstreamName.Validate(name);
-        if (string.IsNullOrWhiteSpace(server.Command))
+        if (server.IsRemote)
         {
-            throw new UnspokenException("A downstream server needs a command.", ExitCode.Usage);
+            ValidateRemote(server);
+        }
+        else if (string.IsNullOrWhiteSpace(server.Command))
+        {
+            throw new UnspokenException("A downstream server needs a command or a URL.", ExitCode.Usage);
         }
 
         foreach (var (envVar, secret) in server.SecretEnv)
@@ -445,6 +529,62 @@ public sealed class SecretVault : IDisposable
     }
 
     public bool RemoveDownstream(string name) => _payload.Downstreams.Remove(name);
+
+    private static readonly HashSet<string> ReservedHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Host", "Content-Type", "Content-Length", "Accept", "Mcp-Session-Id", "MCP-Protocol-Version", "Transfer-Encoding", "Connection",
+    };
+
+    /// <summary>https only (plain http just for this machine); no secrets in the URL, where they'd end up in logs.</summary>
+    private static void ValidateRemote(DownstreamServer server)
+    {
+        if (!string.IsNullOrEmpty(server.Command) || server.Args.Count > 0 || server.SecretEnv.Count > 0)
+        {
+            throw new UnspokenException("A remote server has a URL instead of a command, arguments or environment.", ExitCode.Usage);
+        }
+
+        if (!Uri.TryCreate(server.Url, UriKind.Absolute, out var url) || url.UserInfo.Length > 0 ||
+            !(url.Scheme == Uri.UriSchemeHttps || (url.Scheme == Uri.UriSchemeHttp && HostPattern.IsLoopback(url.Host))))
+        {
+            throw new UnspokenException($"'{server.Url}' is not an https URL (http only for localhost).", ExitCode.Usage);
+        }
+
+        if (server.Url!.Contains("{{", StringComparison.Ordinal))
+        {
+            throw new UnspokenException("Put secrets in headers, not in the URL.", ExitCode.Usage);
+        }
+
+        if (server.Transport is not (null or "sse"))
+        {
+            throw new UnspokenException("Remote transports: Streamable HTTP (default) or sse.", ExitCode.Usage);
+        }
+
+        foreach (var (header, value) in server.Headers)
+        {
+            if (header.Length == 0 || !header.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') || ReservedHeaders.Contains(header) ||
+                value.Any(char.IsControl))
+            {
+                throw new UnspokenException($"'{header}' can't be set as a header for a remote server.", ExitCode.Usage);
+            }
+
+            foreach (var secret in HttpBroker.ReferencedSecrets(new BrokeredRequest { Method = "GET", Url = "https://x/", Body = value }))
+            {
+                SecretName.Validate(secret);
+            }
+        }
+
+        if (server.OAuth is { } oauth)
+        {
+            foreach (var endpoint in new[] { oauth.AuthorizationEndpoint, oauth.TokenEndpoint })
+            {
+                if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var e) ||
+                    !(e.Scheme == Uri.UriSchemeHttps || (e.Scheme == Uri.UriSchemeHttp && HostPattern.IsLoopback(e.Host))))
+                {
+                    throw new UnspokenException($"OAuth endpoint '{endpoint}' is not https.", ExitCode.Usage);
+                }
+            }
+        }
+    }
 
     /// <summary>Tool visible to the agent at all (approval may still be needed).</summary>
     public bool IsToolVisible(string agent, string qualifiedTool)
@@ -472,7 +612,81 @@ public sealed class SecretVault : IDisposable
         return true;
     }
 
+    // ---- Teams (shared folder vaults) ------------------------------------------------------
+
+    public IReadOnlyDictionary<string, TeamLink> Teams => _payload.Teams;
+
+    internal TeamIdentity? TeamIdentity
+    {
+        get => _payload.TeamIdentity;
+        set => _payload.TeamIdentity = value;
+    }
+
+    /// <summary>Records a team and the matching source, so team secrets can be linked like any other source.</summary>
+    internal void SetTeam(string name, TeamLink link)
+    {
+        SetSource(name, new SourceConfig { Kind = SourceConfig.Team, TeamName = name, VaultUrl = link.Folder, Auth = TeamVault.SourceAuth });
+        _payload.Teams[name] = link;
+    }
+
+    internal void RemoveTeam(string name)
+    {
+        RemoveSource(name);
+        _payload.Teams.Remove(name);
+    }
+
     public HumanProofSettings HumanProof => _payload.HumanProof;
+
+    /// <summary>The audit private key (PKCS#8), or null if this vault has none yet.</summary>
+    internal byte[]? AuditPrivateKey => _payload.AuditPrivateKey;
+
+    public IReadOnlyDictionary<string, HubLogin> Hubs => _payload.Hubs;
+
+    public void SetHub(HubLogin login) => _payload.Hubs[login.Url] = login;
+
+    public bool RemoveHub(string url)
+    {
+        if (_payload.Teams.Values.Any(t => t.Folder.StartsWith(url + "/", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new UnspokenException("Teams on that Hub are still set up here. Leave them first: unspoken team leave <team>", ExitCode.Usage);
+        }
+
+        return _payload.Hubs.Remove(url);
+    }
+
+    /// <summary>What an approval covers (see <see cref="Core.ApprovalScope"/>). Widening to "secret" needs human proof.</summary>
+    public string ApprovalScope
+    {
+        get => _payload.ApprovalScope;
+        set => _payload.ApprovalScope = value is Core.ApprovalScope.Command or Core.ApprovalScope.Secret
+            ? value
+            : throw new UnspokenException("Approval scope is 'command' or 'secret'.", ExitCode.Usage);
+    }
+
+    /// <summary>Sandbox for children holding secrets: "proxy", "offline" or "none". Loosening needs human proof.</summary>
+    public string Sandbox
+    {
+        get => _payload.Sandbox;
+        set => _payload.Sandbox = value is "proxy" or "offline" or "none"
+            ? value
+            : throw new UnspokenException("Sandbox modes: proxy, offline or none.", ExitCode.Usage);
+    }
+
+    internal byte[]? AuditPublicKey => _payload.AuditPublicKey;
+
+    /// <summary>Creates the audit key pair if missing. Returns true if the vault changed (caller saves).</summary>
+    internal bool EnsureAuditKey()
+    {
+        if (_payload.AuditPrivateKey is not null && _payload.AuditPublicKey is not null)
+        {
+            return false;
+        }
+
+        using var key = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+        _payload.AuditPrivateKey = key.ExportPkcs8PrivateKey();
+        _payload.AuditPublicKey = key.ExportSubjectPublicKeyInfo();
+        return true;
+    }
 
     public void SetHumanProof(HumanProofSettings settings) => _payload.HumanProof = settings;
 
@@ -532,7 +746,8 @@ public sealed class SecretVault : IDisposable
 
     private static SecretInfo ToInfo(SecretEntry e) =>
         new(e.Name, e.Tags, e.Description, e.Generated, e.Sensitive, e.Created, e.Updated,
-            e.Source is null ? null : $"{e.Source}:{e.ExternalName}{(e.ExternalVersion is null ? "" : "@" + e.ExternalVersion)}",
+            e.Dynamic is { } d ? $"dynamic:{d.Kind}"
+            : e.Source is null ? null : $"{e.Source}:{e.ExternalName}{(e.ExternalVersion is null ? "" : "@" + e.ExternalVersion)}",
             e.AllowedHosts);
 
     // ---- HTTP host bindings ----------------------------------------------------------------
@@ -566,8 +781,10 @@ public sealed class SecretVault : IDisposable
                 $"Secret '{name}' not found. Ask the user to add it with 'unspoken set {name}' in their own terminal.",
                 ExitCode.NotFound);
 
-    private bool HasGrant(string agent, string secret) =>
-        _payload.Grants.Any(g => Same(g.Agent, agent) && Same(g.Secret, secret) && g.Expires > DateTimeOffset.UtcNow);
+    /// <summary>A grant without a scope covers any use; a scoped grant only the exact command/request it was approved for.</summary>
+    private bool HasGrant(string agent, string secret, string? scope = null) =>
+        _payload.Grants.Any(g => Same(g.Agent, agent) && Same(g.Secret, secret) && g.Expires > DateTimeOffset.UtcNow &&
+                                 (g.Scope is null || g.Scope == scope));
 
     private void PruneExpired()
     {
@@ -579,10 +796,12 @@ public sealed class SecretVault : IDisposable
     private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Patterns: "*" / name globs with * and ?, or "tag:&lt;name&gt;".</summary>
-    internal static bool Matches(IEnumerable<string> patterns, SecretEntry e) =>
-        patterns.Any(p => p.StartsWith("tag:", StringComparison.OrdinalIgnoreCase)
-            ? e.Tags.Contains(p[4..], StringComparer.OrdinalIgnoreCase)
-            : GlobMatches(p, e.Name));
+    internal static bool Matches(IEnumerable<string> patterns, SecretEntry e) => patterns.Any(p => PatternMatches(p, e.Name, e.Tags));
+
+    internal static bool PatternMatches(string pattern, string name, IReadOnlyList<string> tags) =>
+        pattern.StartsWith("tag:", StringComparison.OrdinalIgnoreCase)
+            ? tags.Contains(pattern[4..], StringComparer.OrdinalIgnoreCase)
+            : GlobMatches(pattern, name);
 
     private static bool GlobMatches(string pattern, string name)
     {

@@ -1,0 +1,49 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# Actions are pinned to full commit SHAs (version in the comment); Dependabot proposes updates.
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+            exe: unspoken.exe
+          - os: ubuntu-latest
+            rid: linux-x64
+            exe: unspoken
+          - os: macos-latest
+            rid: osx-arm64
+            exe: unspoken
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build and test
+        run: dotnet test Unspoken.slnx -c Release --logger "trx" --results-directory TestResults
+
+      - name: Trimmed single-file publish (smoke)
+        shell: pwsh
+        run: |
+          dotnet publish src/Unspoken.Cli -c Release -r ${{ matrix.rid }} --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true -o publish/cli
+          ./publish/cli/${{ matrix.exe }} version
+          if ($LASTEXITCODE -ne 0) { throw 'CLI smoke failed' }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: test-results-${{ matrix.rid }}
+          path: TestResults
+          retention-days: 7

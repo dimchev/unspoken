@@ -69,7 +69,7 @@ public class GatewayTests
         ConfigStore.Save(home.Paths, new UnspokenConfig { ApprovalPopup = false });
 
         var connections = new List<FakeMcpConnection>();
-        var gateway = new McpGateway(broker, (_, _, env, args, _, _) =>
+        var gateway = new McpGateway(broker, (_, _, env, args, _, _, _) =>
         {
             var c = new FakeMcpConnection(env, args, ["list_issues", "merge_pull_request", "delete_repo"]);
             connections.Add(c);
@@ -267,7 +267,8 @@ public class GatewayImportTests
             "GitHub MCP": { "type": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"],
                             "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_abcdefghij123456", "LOG_LEVEL": "info" } },
             "openai":     { "command": "openai-mcp", "args": ["--api-key", "sk-test-abcdef123456", "--token=xoxb-1234-abcd", "--port", "8080"] },
-            "remote":     { "type": "http", "url": "https://mcp.example.com" },
+            "remote":     { "type": "http", "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer ghp_remotetoken123456", "X-Team": "blue" } },
+            "legacy":     { "type": "sse", "url": "https://old.example.com/sse" },
             "prompted":   { "command": "x", "env": { "TOKEN": "${input:token}" } },
             "unspoken":   { "command": "unspoken", "args": ["mcp"] }
           }
@@ -294,7 +295,15 @@ public class GatewayImportTests
         Assert.Contains(("openai-arg1", "sk-test-abcdef123456"), openai.NewSecrets);
         Assert.Contains(("openai-arg2", "xoxb-1234-abcd"), openai.NewSecrets);
 
-        Assert.Contains(plan.Skipped, s => s.StartsWith("remote", StringComparison.Ordinal));
+        var remote = plan.Servers.Single(s => s.OriginalName == "remote");
+        Assert.Equal("https://mcp.example.com/mcp", remote.Config.Url);
+        Assert.Equal("Bearer {{secret:remote-authorization}}", remote.Config.Headers["Authorization"]);
+        Assert.Equal("blue", remote.Config.Headers["X-Team"]);
+        Assert.Equal([("remote-authorization", "ghp_remotetoken123456")], remote.NewSecrets);
+        Assert.DoesNotContain("ghp_", remote.Sanitized.ToJsonString(), StringComparison.Ordinal);
+
+        Assert.Equal("sse", plan.Servers.Single(s => s.OriginalName == "legacy").Config.Transport);
+        Assert.Null(remote.Config.Transport);
         Assert.Contains(plan.Skipped, s => s.StartsWith("prompted", StringComparison.Ordinal));
         Assert.DoesNotContain(plan.Servers, s => s.OriginalName == "unspoken");
     }
@@ -316,19 +325,21 @@ public class GatewayImportTests
 
         var rewritten = File.ReadAllText(file);
         var backup = File.ReadAllText(file + ".unspoken.bak");
-        foreach (var token in new[] { "ghp_abcdefghij123456", "sk-test-abcdef123456", "xoxb-1234-abcd" })
+        foreach (var token in new[] { "ghp_abcdefghij123456", "sk-test-abcdef123456", "xoxb-1234-abcd", "ghp_remotetoken123456" })
         {
             Assert.DoesNotContain(token, rewritten, StringComparison.Ordinal);
             Assert.DoesNotContain(token, backup, StringComparison.Ordinal);
         }
 
         var servers = JsonNode.Parse(rewritten)!["servers"]!.AsObject();
-        Assert.Equal(["remote", "prompted", "unspoken"], servers.Select(kv => kv.Key)); // skipped ones stay, imported ones go
+        Assert.Equal(["prompted", "unspoken"], servers.Select(kv => kv.Key)); // skipped ones stay, imported ones go
         Assert.Contains("{{secret:github-mcp-github-personal-access-token}}", backup, StringComparison.Ordinal);
 
         using var vault = broker.OpenVault(writable: false);
         Assert.Equal("ghp_abcdefghij123456", vault.GetValueForInjection("github-mcp-github-personal-access-token"));
         Assert.Equal("npx", vault.Downstreams["github-mcp"].Command);
+        Assert.Equal("ghp_remotetoken123456", vault.GetValueForInjection("remote-authorization"));
+        Assert.Equal("https://mcp.example.com/mcp", vault.Downstreams["remote"].Url);
     }
 
     [Fact]

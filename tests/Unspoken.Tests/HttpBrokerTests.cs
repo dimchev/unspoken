@@ -136,7 +136,7 @@ public class HttpBrokerTests
         });
         using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.example.com/");
 
-        var response = await HttpBroker.SendAsync(handler, request, [new("stripe", Value)], TimeSpan.FromSeconds(5));
+        var response = await HttpSender.SendAsync(handler, request, [new("stripe", Value)], TimeSpan.FromSeconds(5));
 
         Assert.Equal(302, response.Status);
         Assert.Single(handler.Seen); // the redirect was not followed
@@ -154,11 +154,11 @@ public class HttpBrokerTests
             Content = new ByteArrayContent(new byte[10]) { Headers = { ContentType = new("image/png") } },
         });
         using var r1 = new HttpRequestMessage(HttpMethod.Get, "https://x.com/");
-        Assert.StartsWith("[10 bytes of image/png", (await HttpBroker.SendAsync(binary, r1, [], TimeSpan.FromSeconds(5))).Body, StringComparison.Ordinal);
+        Assert.StartsWith("[10 bytes of image/png", (await HttpSender.SendAsync(binary, r1, [], TimeSpan.FromSeconds(5))).Body, StringComparison.Ordinal);
 
         var big = new LambdaHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(new string('a', HttpBroker.MaxBodyChars + 10)) });
         using var r2 = new HttpRequestMessage(HttpMethod.Get, "https://x.com/");
-        var response = await HttpBroker.SendAsync(big, r2, [], TimeSpan.FromSeconds(5));
+        var response = await HttpSender.SendAsync(big, r2, [], TimeSpan.FromSeconds(5));
         Assert.True(response.Truncated);
         Assert.Equal(HttpBroker.MaxBodyChars, response.Body.Length);
     }

@@ -1,0 +1,113 @@
+# Changelog
+
+All notable changes. Versions are previews; nothing has been published yet.
+
+## 0.15.0 (unreleased) - launch readiness (M10)
+
+- Business model (open core): the CLI stays free (Apache-2.0); the Hub is the paid tier (hosted SaaS subscription, or a
+  self-hosted Enterprise licence).
+- **Team approval rules are now a Hub feature:** `team require` refuses shared-folder teams. Shared-folder teams keep
+  create / join / invite / share / remove.
+- **The Hub enforces team approvals server-side:** protected secret files (`gate.json`, opaque file ids) are released
+  to a member only after enough Hub approvers voted for their request; `unspoken-hub team approver add|rm`. A patched
+  client can no longer skip approvals. The Hub verifies requests and votes against the signed membership log (votes must
+  be signed by a current team admin for exactly that request).
+- Hosted Hub: `serve --multi-tenant` (one isolated organization per tenant at `/t/<tenant>/`), `tenant add|set|list` with
+  plans and limits (teams, devices, storage). Clients accept `https://hub/t/<org>/<team>`.
+- `team secrets` counts protected secrets the Hub withholds until approved; `unspoken-hub team approver list`.
+- Hosted Hub: organization admin API (`/v1/admin`: teams, approvers, devices, SSO), Stripe billing webhooks (sign-up creates
+  the organization; unpaid or cancelled subscriptions make it read-only), running storage-usage counter.
+- Hub Business tier: compliance report (`/v1/admin/report`) and SIEM export to Splunk or Microsoft Sentinel
+  (`/v1/admin/siem`). Hub operations: `/healthz`, rate limiting, `backup` / `restore`.
+- Hub: sign-up endpoint creating Stripe Checkout sessions with a trial, monthly audit files, SIEM connect-time address check.
+- Web app: a separate React + TypeScript SPA (`unspoken-hub/web`) for the website (landing, pricing, sign-up) and the
+  organization admin console; the Hub no longer serves HTML (API only, CORS allow-list).
+- Organization agent-policy baseline: admins publish it on the Hub; devices fetch it (`hub login`, `unlock`,
+  `unspoken hub policy`) and apply it as extra restrictions only. Hub: seat counting reported to Stripe, public sign-up
+  page, audit search, approval-rule overview, SIEM and policy forms in the admin page.
+- License: Apache-2.0 for the client (`unspoken`, Core, Sources, tests); proprietary license for the Hub
+  (separate private repository, draft licence). `NOTICE`, author/copyright metadata in every assembly.
+- **The Hub server moved to a private repository** (`unspoken-hub`); this repository is fully Apache-2.0. Team-approval
+  logic is still tested here against a stand-in store; end-to-end Hub tests run in the private repo.
+- Release tooling: `build/release.ps1` (trimmed single-file builds for 6 platforms, Authenticode / Developer ID signing
+  + notarization hooks, archives, `SHA256SUMS.txt`, CycloneDX SBOM, rendered winget / Homebrew manifests, `.deb`).
+- Hub container image (chiseled, non-root; in the Hub repo).
+- GitHub Actions: CI on Windows / Linux / macOS, tag-triggered draft releases, docs site (mkdocs).
+- `SECURITY.md` (reporting policy) and `docs/SECURITY-REVIEW.md` (external review packet).
+- Pricing: free hosted **Starter** plan (3 people, 1 team, 5 devices; no SSO or approvals; created instantly with an
+  owner device token, 3 sign-ups per IP and hour); Team €9 / €7 yearly and Business €18 / €15 yearly per active
+  person; **devices (AI agents, CI, servers) no longer count as seats**; 30-day trial without a card (Stripe cancels at
+  the end unless a payment method was added); monthly and annual Stripe prices; Starter -> paid upgrade via a Checkout
+  bound to the organization. Web: billing toggle, Starter card, free sign-up flow, upgrade banner in the console.
+- Console Settings: single sign-on form, admins (add / remove), "Manage billing" (Stripe portal), data export, delete
+  organization (type its name). Draft privacy / terms / imprint pages, Open Graph tags, `robots.txt`. Free
+  organizations unused for 12 months are deleted by the retention sweep.
+- Fuzz tests (seeded, reproducible): redactor chunking, CBOR / COSE / authenticator data, MCP JSON-RPC, `.env`, config
+  and audit files; Hub: admin, sign-up, Stripe and team-file inputs. Fixes from it: oversized CBOR lengths and integers
+  and off-curve EC keys now fail as format errors (assertions are refused instead of throwing); a tampered audit line
+  with a null field is reported by `audit verify` instead of crashing it; invalid UTF-16 in an MCP message is a parse
+  error; the Hub answers 400 (not 500) to JSON nulls, nulls inside lists and non-object bodies.
+- MCP gateway: **remote servers** over Streamable HTTP (`gateway add <name> --url https://... --header "Authorization=Bearer
+  {{secret:NAME}}"`; `gateway import` now moves header tokens of `"type": "http"` entries into the vault). https only,
+  no secrets in URLs, redirects never followed, sessions ended on exit, responses masked and size-capped.
+- Gateway **OAuth sign-in** for remote servers (`gateway add --url .. --oauth`, `gateway login <name>`): MCP
+  authorization discovery, dynamic client registration, PKCE in the browser, tokens in the vault, automatic refresh.
+- Gateway: legacy **HTTP+SSE** remote servers (`gateway add --url .. --sse`; imported from `"type": "sse"`).
+- Hub: `backup --dir <folder> --keep N` (rotating scheduled backups), `backup verify` (restore test), retries on
+  transient Windows file locks; Azure Container Apps hosting template. CI actions pinned to commit SHAs; Dependabot.
+- **Child sandboxing:** commands holding secrets get an egress proxy by default that only reaches the secrets' bound
+  hosts (`allow-host`); `run --sandbox offline` / `config set sandbox offline` removes network access (Windows
+  AppContainer, Linux `unshare --net`, macOS `sandbox-exec`). Stored in the vault; loosening needs human proof; commands
+  and the MCP `unspoken_run` tool can only tighten it. **Behaviour change:** HTTPS from `run` children to hosts the
+  injected secrets aren't bound to is now blocked (for tools that use HTTPS_PROXY); bind them or `config set sandbox none`.
+  `run --tty` works in both modes (Windows: ConPTY inside the AppContainer).
+- Fix: `run --tty` on Windows could end the child with 0xC000013A after its input ended (pseudo-console input
+  handle was finalized early).
+
+## 0.14.0 - Unspoken Hub (M9)
+
+- `unspoken-hub`: self-hosted, zero-knowledge store for team vaults; OIDC (Entra ID) and device-token auth; per-team
+  access; access audit with `/v1/audit`; Teams / Slack webhooks.
+- `unspoken hub login|list|logout` (device code flow); `team create|join https://hub/team`.
+
+## 0.13.0 - interactive programs (M8)
+
+- `run --tty` (ConPTY on Windows, `script` on Linux / macOS); every child joins a kill-on-close job on Windows.
+
+## 0.12.0 - stronger identity and approvals (M7)
+
+- Approvals bound to the exact command (argv + cwd) or HTTP request template.
+- Agent attestation (`policy set --attest`): parent process chain and code signature.
+- Encrypted audit fields (ECIES P-256); readable only when unlocked.
+
+## 0.11.0 - short-lived credentials (M6)
+
+- Dynamic secrets minted per use and revoked afterwards: PostgreSQL, SQL Server, Azure tokens, AWS STS, HashiCorp Vault.
+  Leases, sweep of expired leases.
+
+## 0.10.0 - more vaults, team approvals (M4, M5)
+
+- Sources: HashiCorp Vault, AWS Secrets Manager, GCP Secret Manager, 1Password, Bitwarden Secrets Manager, Windows
+  Credential Manager.
+- Team approval rules (`team require`), signed admin votes; signed deletions, `team repair`.
+
+## 0.9.0 - team vault in a shared folder (M5)
+
+- Per-device keys, signed membership log, team key per epoch, signed encrypted secret files, join codes.
+
+## 0.8.0 - MCP gateway (M3)
+
+- Unspoken in front of other MCP servers: tokens move into the vault, per-tool allow / deny / approve, masked responses.
+
+## 0.7.0 - HTTP broker (M2)
+
+- `unspoken http` / MCP `unspoken_http`: secrets bound to hosts, https only, no redirects, masked responses.
+
+## 0.6.0 - macOS
+
+- Keychain session, Terminal.app private window, concealed pasteboard, libfido2.
+
+## 0.5.0 and earlier
+
+- Local encrypted vault, unlock sessions, `run` with injection and redaction, MCP server and installer, policies and
+  approval pop-up, human proof (password / FIDO2), `peek`, Azure Key Vault source.

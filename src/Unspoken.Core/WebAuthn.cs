@@ -23,9 +23,9 @@ internal sealed class MiniCbor(byte[] data, int offset = 0)
         switch (major)
         {
             case 0:
-                return checked((long)arg);
+                return ToLong(arg);
             case 1:
-                return -1 - checked((long)arg);
+                return -1 - ToLong(arg);
             case 2:
                 return ReadBytes(arg);
             case 3:
@@ -86,7 +86,7 @@ internal sealed class MiniCbor(byte[] data, int offset = 0)
 
     private ReadOnlySpan<byte> ReadSpan(int length)
     {
-        if (length < 0 || Position + length > data.Length)
+        if (length < 0 || length > data.Length - Position)
         {
             throw new FormatException("Truncated CBOR.");
         }
@@ -96,7 +96,10 @@ internal sealed class MiniCbor(byte[] data, int offset = 0)
         return span;
     }
 
-    private byte[] ReadBytes(ulong length) => ReadSpan(checked((int)length)).ToArray();
+    private byte[] ReadBytes(ulong length) =>
+        length > int.MaxValue ? throw new FormatException("Truncated CBOR.") : ReadSpan((int)length).ToArray();
+
+    private static long ToLong(ulong value) => value > long.MaxValue ? throw new FormatException("CBOR integer out of range.") : (long)value;
 }
 
 public sealed record AuthenticatorData(byte[] RpIdHash, byte Flags, uint SignCount, byte[]? CredentialId, byte[]? CosePublicKey)
@@ -165,13 +168,17 @@ public static class WebAuthnVerifier
         var alg = map.GetValueOrDefault(3L) as long?;
         if (kty == 2 && alg == -7)
         {
-            if (map.GetValueOrDefault(-1L) as long? != 1 || map.GetValueOrDefault(-2L) is not byte[] x || map.GetValueOrDefault(-3L) is not byte[] y)
+            if (map.GetValueOrDefault(-1L) as long? != 1 || map.GetValueOrDefault(-2L) is not byte[] { Length: 32 } x ||
+                map.GetValueOrDefault(-3L) is not byte[] { Length: 32 } y)
             {
                 throw new FormatException("Unsupported EC2 key (only P-256).");
             }
 
-            using var ec = ECDsa.Create(new ECParameters { Curve = ECCurve.NamedCurves.nistP256, Q = new ECPoint { X = x, Y = y } });
-            return ("ES256", ec.ExportSubjectPublicKeyInfo());
+            return ("ES256", ImportKey(() =>
+            {
+                using var ec = ECDsa.Create(new ECParameters { Curve = ECCurve.NamedCurves.nistP256, Q = new ECPoint { X = x, Y = y } });
+                return ec.ExportSubjectPublicKeyInfo();
+            }));
         }
 
         if (kty == 3 && alg == -257)
@@ -181,11 +188,27 @@ public static class WebAuthnVerifier
                 throw new FormatException("Malformed RSA key.");
             }
 
-            using var rsa = RSA.Create(new RSAParameters { Modulus = n, Exponent = e });
-            return ("RS256", rsa.ExportSubjectPublicKeyInfo());
+            return ("RS256", ImportKey(() =>
+            {
+                using var rsa = RSA.Create(new RSAParameters { Modulus = n, Exponent = e });
+                return rsa.ExportSubjectPublicKeyInfo();
+            }));
         }
 
         throw new FormatException($"Unsupported key type (kty={kty}, alg={alg}). Unspoken supports ES256 and RS256.");
+
+        // Off-curve points or odd RSA sizes: Windows CNG reports them as PlatformNotSupported, others as Cryptographic.
+        static byte[] ImportKey(Func<byte[]> import)
+        {
+            try
+            {
+                return import();
+            }
+            catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException)
+            {
+                throw new FormatException("The security key sent an invalid public key.", ex);
+            }
+        }
     }
 
     /// <summary>

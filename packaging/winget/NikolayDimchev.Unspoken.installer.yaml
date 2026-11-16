@@ -1,0 +1,16 @@
+PackageIdentifier: NikolayDimchev.Unspoken
+PackageVersion: {{VERSION}}
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: unspoken.exe
+    PortableCommandAlias: unspoken
+Installers:
+  - Architecture: x64
+    InstallerUrl: {{BASE_URL}}/unspoken-{{VERSION}}-win-x64.zip
+    InstallerSha256: {{SHA_WIN_X64}}
+  - Architecture: arm64
+    InstallerUrl: {{BASE_URL}}/unspoken-{{VERSION}}-win-arm64.zip
+    InstallerSha256: {{SHA_WIN_ARM64}}
+ManifestType: installer
+ManifestVersion: 1.6.0

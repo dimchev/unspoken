@@ -1,0 +1,18 @@
+PackageIdentifier: NikolayDimchev.Unspoken
+PackageVersion: {{VERSION}}
+PackageLocale: en-US
+Publisher: Nikolay Dimchev
+PackageName: Unspoken
+License: Apache-2.0
+Copyright: Copyright 2026 Nikolay Dimchev
+ShortDescription: Your AI agents get access, not secrets.
+Description: Unspoken keeps API keys and passwords out of AI agents' context. Agents run tools and send HTTP requests through Unspoken, which injects secrets and redacts them from all output.
+Moniker: unspoken
+Tags:
+  - secrets
+  - ai
+  - agents
+  - mcp
+  - security
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

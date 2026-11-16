@@ -26,6 +26,9 @@ public sealed class UnspokenPaths
     public string VaultFile => Path.Combine(DataDir, "vault.json");
     public string ConfigFile => Path.Combine(DataDir, "config.json");
     public string AuditFile => Path.Combine(DataDir, "audit.jsonl");
+
+    /// <summary>Public key new audit entries are encrypted to (the private key is inside the vault).</summary>
+    public string AuditKeyFile => Path.Combine(DataDir, "audit.pub");
     public string VaultLockFile => Path.Combine(DataDir, ".vault.lock");
     public string AuditLockFile => Path.Combine(DataDir, ".audit.lock");
     public string SessionFile => Path.Combine(SessionDir, "session.bin");

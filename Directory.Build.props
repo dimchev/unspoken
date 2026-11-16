@@ -6,8 +6,12 @@
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <Version>0.8.0</Version>
+    <Version>0.15.0</Version>
     <Product>Unspoken</Product>
+    <Authors>Nikolay Dimchev</Authors>
+    <Company>Nikolay Dimchev</Company>
+    <Copyright>Copyright 2026 Nikolay Dimchev</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <Description>Your AI agents get access, not secrets.</Description>
   </PropertyGroup>
 </Project>

@@ -1,0 +1,148 @@
+name: release
+
+# Push a tag like v0.14.0 to build signed artifacts and create a DRAFT GitHub release.
+# Nothing is published until a maintainer reviews the draft and clicks Publish.
+#
+# Signing secrets (optional; without them the binaries are unsigned):
+#   WINDOWS_CERT_PFX_BASE64, WINDOWS_CERT_PASSWORD             Authenticode code-signing certificate
+#   MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD, MACOS_IDENTITY Developer ID Application certificate
+#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD                notarization (app-specific password)
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+# Actions are pinned to full commit SHAs (version in the comment); Dependabot proposes updates.
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      HAS_CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+      - name: Import signing certificate
+        id: cert
+        if: env.HAS_CERT == 'true'
+        env:
+          PFX: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'sign.pfx'
+          [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env:PFX))
+          $cert = Import-PfxCertificate -FilePath $path -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:PFX_PASSWORD -AsPlainText -Force)
+          Remove-Item $path
+          "thumbprint=$($cert.Thumbprint)" >> $env:GITHUB_OUTPUT
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          $signtool.DirectoryName >> $env:GITHUB_PATH
+      - name: Build
+        shell: pwsh
+        env:
+          THUMBPRINT: ${{ steps.cert.outputs.thumbprint }}
+        run: |
+          $sign = @{}
+          if ($env:THUMBPRINT) { $sign = @{ SignWindows = $true; CertThumbprint = $env:THUMBPRINT } }
+          ./build/release.ps1 -Rids win-x64, win-arm64 @sign
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-windows
+          path: dist/*.zip
+
+  macos:
+    runs-on: macos-latest
+    env:
+      HAS_CERT: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+      - name: Import signing certificate
+        id: cert
+        if: env.HAS_CERT == 'true'
+        env:
+          P12: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/sign.keychain-db"
+          kpass="$(uuidgen)"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/sign.p12"
+          security create-keychain -p "$kpass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$kpass" "$keychain"
+          security import "$RUNNER_TEMP/sign.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security list-keychain -d user -s "$keychain"
+          security default-keychain -s "$keychain"
+          rm "$RUNNER_TEMP/sign.p12"
+          xcrun notarytool store-credentials unspoken-notary --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --keychain "$keychain"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - name: Build
+        shell: pwsh
+        env:
+          UNSPOKEN_MAC_IDENTITY: ${{ secrets.MACOS_IDENTITY }}
+          UNSPOKEN_NOTARY_PROFILE: unspoken-notary
+          SIGNED: ${{ steps.cert.outputs.signed }}
+        run: |
+          $sign = @{}
+          if ($env:SIGNED -eq 'true') { $sign = @{ SignMac = $true } }
+          ./build/release.ps1 -Rids osx-x64, osx-arm64 @sign
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-macos
+          path: dist/*.tar.gz
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+      - name: Build (tarballs + .deb)
+        shell: pwsh
+        run: ./build/release.ps1 -Rids linux-x64, linux-arm64
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-linux
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+
+  draft-release:
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums, SBOM, package manifests
+        shell: pwsh
+        run: |
+          dotnet restore Unspoken.slnx
+          ./build/release.ps1 -PackageOnly -Repo '${{ github.repository }}'
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --title "Unspoken $GITHUB_REF_NAME" --generate-notes \
+            dist/*.zip dist/*.tar.gz dist/*.deb dist/SHA256SUMS.txt dist/sbom.cdx.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package-manifests
+          path: dist/packaging

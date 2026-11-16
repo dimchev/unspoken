@@ -24,7 +24,8 @@ internal static class Help
               protect <name> / unprotect <name>               Sensitive = every use needs approval
               allow-host <name> <host> / deny-host <name> <host>   Where a secret may be sent by 'http'  [allow: human proof]
               requests                                        Pending approval requests
-              approve <id> [--for 15m] / deny <id>            [approve needs human proof]
+              approve <id> [--for 15m] [--any-command] / deny <id>   Approvals cover the exact command  [approve needs human proof]
+              policy set <agent> --attest vscode              Agent must run inside a signed VS Code (spoofed names are refused)
 
             Settings:
               config                                          Show settings and human-proof methods
@@ -34,9 +35,28 @@ internal static class Help
 
             Existing vaults (secrets stay there, fetched only when used):
               source add <name> --azure-keyvault <vault> [--auth azure-cli|managed-identity|service-principal]
+              source add <name> --hashicorp-vault <url> | --aws-secrets-manager <region> | --gcp-secret-manager <project>
+                                | --1password | --bitwarden | --windows-credentials      (details: unspoken source help)
               source list | test <name> | rm <name>
               link <name> <source>/<secret>[@version]         Link one secret
               link --all <source> [--prefix p]                Link every secret in the source
+
+            Short-lived credentials (minted per use, revoked right after):
+              dynamic add <name> --postgres host/db | --sqlserver server/db | --azure-token <resource>
+                                 | --aws-assume-role <arn> | --hashicorp-creds <source>/<path>   [human proof]
+              dynamic list | test <name> | leases [--sweep]     (details: unspoken dynamic help)
+
+            Teams and multiple computers (a shared folder: OneDrive, SMB, Dropbox, git; no server):
+              team create <name> <folder> | team join <folder>             Join prints a code to read to an admin
+              team invite <team> <member> --code <code> [--admin]          Admit a member            [human proof]
+              team remove <team> <member> [--rotate-generated]             New team key; lists what to rotate
+              team sync | list | secrets <team> | history <team> | requests <team> | leave <team>
+              team set <team> <name> | share <team> <local-secret> | rm <team> <name>
+              team require <team> 'tag:prod' 2 | approvals <team> | approve <team> <id>   Four-eyes for Hub team secrets [approve: human proof]
+              team repair <team>                                           After a sync conflict in the membership log [human proof]
+              hub login <hub-url> [--token-stdin] | hub list | hub logout   Unspoken Hub: teams with SSO, no shared folder
+              team create <name> <hub-url>/<team> | team join <hub-url>/<team>
+              link --all <team>                                            Agents use team secrets via links
 
             AI agents - MCP (recommended):
               mcp install <client>           Connect vscode, claude-code, claude-desktop, cursor, gemini, windsurf, codex
@@ -46,6 +66,8 @@ internal static class Help
             MCP gateway (Unspoken fronts your other MCP servers; no tokens left in mcp.json):
               gateway import <mcp.json> [--dry-run]           Move tokens into the vault, point the file at Unspoken  [human proof]
               gateway add <name> [--env VAR=secret] -- <cmd> [args]                                     [human proof]
+              gateway add <name> --url https://host/mcp [--header "Authorization=Bearer {{secret:NAME}}"]  [human proof]
+              gateway add <name> --url https://host/mcp --oauth | gateway login <name>   Sign in with OAuth in the browser
               gateway list | test <name> | rm <name>
               policy set <agent> --tool-deny 'github.delete_*' --tool-approve 'github.merge_*'
 
@@ -53,6 +75,8 @@ internal static class Help
               http <METHOD> <URL> [-H "K: {{secret:NAME}}"] [--auth bearer:NAME] [--json ..]
                                                               Unspoken makes the API call; the secret stays inside Unspoken
               run -e ENV[=name]... [--tag t] -- <cmd> [args]  Run with secrets as env vars; output is redacted
+              run --tty -e PGPASSWORD=db -- psql             Interactive programs get a real terminal (still redacted)
+              run --sandbox offline -e K=name -- <cmd>       No network at all for this command (local tools)
               set <name> --generate [--length 32]             Create a random secret nobody ever sees
               list [--json] | status [--json] | audit [--json] [--verify]
               guide                                           Rules to paste into AGENTS.md / CLAUDE.md

@@ -2,29 +2,9 @@ using System.Net;
 using System.Text;
 using Unspoken.Cli;
 using Unspoken.Core;
+using Unspoken.Sources;
 
 namespace Unspoken.Tests;
-
-internal sealed class FakeHttp : HttpMessageHandler
-{
-    private readonly Func<HttpRequestMessage, (HttpStatusCode Status, string Body)> _respond;
-
-    public FakeHttp(Func<HttpRequestMessage, (HttpStatusCode, string)> respond) => _respond = respond;
-
-    public List<(HttpMethod Method, string Url, string? Auth, string? Body, Dictionary<string, string> Headers)> Requests { get; } = [];
-
-    protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
-    {
-        var body = request.Content?.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
-        Requests.Add((request.Method, request.RequestUri!.ToString(), request.Headers.Authorization?.ToString(), body,
-            request.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value))));
-        var (status, json) = _respond(request);
-        return new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
-    }
-
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-        Task.FromResult(Send(request, cancellationToken));
-}
 
 internal sealed class StaticToken(string token = "test-token") : IAccessTokenProvider
 {

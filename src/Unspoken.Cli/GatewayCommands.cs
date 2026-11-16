@@ -51,21 +51,59 @@ internal static partial class GatewayImport
             }
 
             var type = Str(server["type"]) ?? "stdio";
-            if (server["url"] is not null || type is "http" or "sse" or "streamable-http")
+            if (server.ToJsonString().Contains("${", StringComparison.Ordinal))
             {
-                plan.Skipped.Add($"{originalName} (remote server: not supported by the gateway yet)");
+                plan.Skipped.Add($"{originalName} (uses ${{...}} variables that only the client can resolve; add it with 'unspoken gateway add')");
+                continue;
+            }
+
+            if (server["url"] is not null || type is "http" or "streamable-http" or "sse")
+            {
+                if (Str(server["url"]) is not { } url || !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                    !(uri.Scheme == Uri.UriSchemeHttps || HostPattern.IsLoopback(uri.Host)) || uri.UserInfo.Length > 0)
+                {
+                    plan.Skipped.Add($"{originalName} (remote URL must be https)");
+                    continue;
+                }
+
+                if (RemoteName(originalName) is not { } remoteName)
+                {
+                    plan.Skipped.Add($"{originalName} (can't make a valid gateway name)");
+                    continue;
+                }
+
+                var remote = new DownstreamServer { Url = url, Transport = type == "sse" ? "sse" : null };
+                var moved = new List<(string, string)>();
+                var cleanHeaders = new JsonObject();
+                foreach (var (header, valueNode) in server["headers"] as JsonObject ?? [])
+                {
+                    var value = Str(valueNode) ?? "";
+                    var scheme = BearerPrefix().Match(value) is { Success: true } b ? b.Value : "";
+                    var credential = value[scheme.Length..];
+                    if ((allEnv || SecretKey().IsMatch(header) || TokenValue().IsMatch(credential)) && credential.Length >= SecretName.MinValueLength)
+                    {
+                        var secret = SecretNameFor(remoteName, header);
+                        moved.Add((secret, credential));
+                        value = $"{scheme}{{{{secret:{secret}}}}}";
+                    }
+
+                    remote.Headers[header] = value;
+                    cleanHeaders[header] = value;
+                }
+
+                var sanitizedRemote = (JsonObject)server.DeepClone();
+                if (server["headers"] is not null)
+                {
+                    sanitizedRemote["headers"] = cleanHeaders;
+                }
+
+                plan.Servers.Add(new ImportedServer(remoteName, originalName, remote, moved, sanitizedRemote));
                 continue;
             }
 
             if (Str(server["command"]) is not { Length: > 0 } command)
             {
                 plan.Skipped.Add($"{originalName} (no command)");
-                continue;
-            }
-
-            if (server.ToJsonString().Contains("${", StringComparison.Ordinal))
-            {
-                plan.Skipped.Add($"{originalName} (uses ${{...}} variables that only the client can resolve; add it with 'unspoken gateway add')");
                 continue;
             }
 
@@ -186,6 +224,21 @@ internal static partial class GatewayImport
 
     private static string? Str(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
+    private static string? RemoteName(string original)
+    {
+        try
+        {
+            return DownstreamName.Validate(NormalizeName(original));
+        }
+        catch (UnspokenException)
+        {
+            return null;
+        }
+    }
+
+    [GeneratedRegex("^(Bearer|Basic|Token) ", RegexOptions.IgnoreCase)]
+    private static partial Regex BearerPrefix();
+
     [GeneratedRegex("(?i)(token|secret|passw|pwd|api[_-]?key|apikey|auth|credential|private[_-]?key|access[_-]?key|connection[_-]?string|conn[_-]?str|dsn|database[_-]?url|cookie|session)")]
     private static partial Regex SecretKey();
 
@@ -219,9 +272,10 @@ internal static class GatewayCommands
         return sub switch
         {
             "list" or "ls" => List(ctx),
-            "add" => Add(ctx, args),
+            "add" => await AddAsync(ctx, args).ConfigureAwait(false),
             "rm" or "remove" => Remove(ctx, args),
             "test" => await TestAsync(ctx, args).ConfigureAwait(false),
+            "login" => await LoginAsync(ctx, args).ConfigureAwait(false),
             "import" => Import(ctx, args),
             _ => throw new UnspokenException(Usage, ExitCode.Usage),
         };
@@ -239,7 +293,11 @@ internal static class GatewayCommands
         foreach (var (name, s) in vault.Downstreams)
         {
             Console.WriteLine($"{name}{(s.Enabled ? "" : "  (disabled)")}");
-            Console.WriteLine($"  command: {s.Command} {string.Join(' ', s.Args)}");
+            Console.WriteLine(s.IsRemote ? $"  url: {s.Url}" : $"  command: {s.Command} {string.Join(' ', s.Args)}");
+            foreach (var (header, value) in s.Headers)
+            {
+                Console.WriteLine($"  header {header}: {value}");
+            }
             foreach (var (envVar, secret) in s.SecretEnv)
             {
                 Console.WriteLine($"  env {envVar} <- secret {secret}");
@@ -255,17 +313,28 @@ internal static class GatewayCommands
         return 0;
     }
 
-    /// <summary>unspoken gateway add &lt;name&gt; [--env VAR=secret]... [--set VAR=value]... [--cwd dir] -- &lt;command&gt; [args]</summary>
-    private static int Add(Context ctx, string[] rest)
+    /// <summary>
+    /// unspoken gateway add &lt;name&gt; [--env VAR=secret]... [--set VAR=value]... [--cwd dir] -- &lt;command&gt; [args]
+    /// unspoken gateway add &lt;name&gt; --url https://... [--header "Name=value with {{secret:NAME}}"]...
+    /// </summary>
+    private static async Task<int> AddAsync(Context ctx, string[] rest)
     {
-        var a = ParsedArgs.Parse(rest, ["--env", "--set", "--cwd"], []);
-        if (a.Positionals.Count != 1 || a.Rest.Count == 0)
+        var a = ParsedArgs.Parse(rest, ["--env", "--set", "--cwd", "--url", "--header", "--client-id", "--scope"], ["--oauth", "--sse"]);
+        var url = a.Get("--url");
+        if (a.Positionals.Count != 1 || (url is null) == (a.Rest.Count == 0) || ((a.Has("--oauth") || a.Has("--sse")) && url is null))
         {
             throw new UnspokenException(Usage, ExitCode.Usage);
         }
 
         var name = DownstreamName.Validate(a.Positionals[0]);
-        var config = new DownstreamServer { Command = a.Rest[0], Args = a.Rest.Skip(1).ToList(), Cwd = a.Get("--cwd") };
+        var config = url is not null
+            ? new DownstreamServer { Url = url, Transport = a.Has("--sse") ? "sse" : null }
+            : new DownstreamServer { Command = a.Rest[0], Args = a.Rest.Skip(1).ToList(), Cwd = a.Get("--cwd") };
+        foreach (var spec in a.GetAllRaw("--header"))
+        {
+            var (key, value) = SplitPair(spec, "--header Name=value");
+            config.Headers[key] = value;
+        }
         foreach (var spec in a.GetAllRaw("--env"))
         {
             var (key, value) = SplitPair(spec, "--env VAR=secret-name");
@@ -282,7 +351,7 @@ internal static class GatewayCommands
         {
             foreach (var secret in config.SecretEnv.Values.Concat(HttpBroker.ReferencedSecrets(new BrokeredRequest
                      {
-                         Method = "GET", Url = "https://x/", Body = string.Join(' ', config.Args),
+                         Method = "GET", Url = "https://x/", Body = string.Join(' ', config.Args.Concat(config.Headers.Values)),
                      })))
             {
                 if (!current.Contains(secret))
@@ -292,13 +361,87 @@ internal static class GatewayCommands
             }
         }
 
-        using var vault = HumanGate.Open(ctx, $"Adding gateway server '{name}' ({config.Command})", writable: true);
-        vault.SetDownstream(name, config);
-        vault.Save();
-        ctx.Audit.Record("gateway", ok: true, secret: config.SecretEnv.Count > 0 ? string.Join(",", config.SecretEnv.Values) : null,
-            detail: $"add {name} cmd={Path.GetFileName(config.Command)}");
+        using (var vault = HumanGate.Open(ctx, $"Adding gateway server '{name}' ({config.Url ?? config.Command})", writable: true))
+        {
+            vault.SetDownstream(name, config);
+            vault.Save();
+        }
+
+        var secrets = config.SecretEnv.Values.Concat(HttpBroker.ReferencedSecrets(new BrokeredRequest
+        {
+            Method = "GET", Url = "https://x/", Body = string.Join(' ', config.Args.Concat(config.Headers.Values)),
+        })).Distinct().ToList();
+        ctx.Audit.Record("gateway", ok: true, secret: secrets.Count > 0 ? string.Join(",", secrets) : null,
+            detail: config.IsRemote ? $"add {name} url={new Uri(config.Url!).Host}" : $"add {name} cmd={Path.GetFileName(config.Command)}");
+        if (a.Has("--oauth"))
+        {
+            await SignInAsync(ctx, name, a.Get("--client-id"), a.Get("--scope")).ConfigureAwait(false);
+        }
+
         Terminal.Info($"Added '{name}'. Check it: unspoken gateway test {name}. AI tools pick it up on their next restart.");
         return 0;
+    }
+
+    /// <summary>unspoken gateway login &lt;name&gt; [--client-id id] [--scope s]: (re-)sign in to a remote server with OAuth.</summary>
+    private static async Task<int> LoginAsync(Context ctx, string[] rest)
+    {
+        var a = ParsedArgs.Parse(rest, ["--client-id", "--scope"], []);
+        if (a.Positionals.Count != 1)
+        {
+            throw new UnspokenException("Usage: unspoken gateway login <name> [--client-id id] [--scope s]", ExitCode.Usage);
+        }
+
+        await SignInAsync(ctx, a.Positionals[0], a.Get("--client-id"), a.Get("--scope")).ConfigureAwait(false);
+        return 0;
+    }
+
+    internal static async Task SignInAsync(Context ctx, string name, string? clientId, string? scope, Func<Uri, Task>? openBrowser = null)
+    {
+        DownstreamServer config;
+        using (var vault = ctx.OpenVault(writable: false))
+        {
+            config = vault.Downstreams.TryGetValue(name, out var c) ? c : throw new UnspokenException($"No gateway server '{name}'.", ExitCode.NotFound);
+        }
+
+        if (!config.IsRemote)
+        {
+            throw new UnspokenException($"'{name}' is a local server; only remote (--url) servers sign in.", ExitCode.Usage);
+        }
+
+        var url = new Uri(config.Url!);
+        var http = ctx.Broker.OAuthHttp;
+        var oauth = config.OAuth is { } existing && clientId is null && scope is null
+            ? existing
+            : await McpOAuth.DiscoverAsync(http, url, clientId, scope, CancellationToken.None).ConfigureAwait(false);
+        Terminal.Info($"Sign in to '{name}' in your browser ({new Uri(oauth.AuthorizationEndpoint).Host}). Waiting up to 5 minutes...");
+        var tokens = await McpOAuth.SignInAsync(http, oauth, url, openBrowser ?? OpenBrowserAsync, CancellationToken.None).ConfigureAwait(false);
+
+        using (var vault = ctx.OpenVault(writable: true))
+        {
+            SecretBroker.StoreOAuthTokens(vault, name, vault.Downstreams[name], oauth, tokens);
+            vault.Save();
+        }
+
+        ctx.Audit.Record("gateway", ok: true, secret: DownstreamOAuth.AccessSecret(name), detail: $"oauth login {name}");
+        Terminal.Info($"Signed in. The tokens are in the vault ({DownstreamOAuth.AccessSecret(name)}" +
+                      $"{(tokens.RefreshToken is null ? "; no refresh token, so sign in again when it expires" : ", renewed automatically")}).");
+    }
+
+    private static Task OpenBrowserAsync(Uri url)
+    {
+        Terminal.Info($"If no browser opens, visit: {url}");
+        try
+        {
+            var psi = OperatingSystem.IsWindows() ? new System.Diagnostics.ProcessStartInfo(url.ToString()) { UseShellExecute = true }
+                : new System.Diagnostics.ProcessStartInfo(OperatingSystem.IsMacOS() ? "open" : "xdg-open", url.ToString());
+            System.Diagnostics.Process.Start(psi)?.Dispose();
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // No browser here: the printed URL works from any browser on this machine.
+        }
+
+        return Task.CompletedTask;
     }
 
     private static int Remove(Context ctx, string[] rest)
@@ -377,7 +520,7 @@ internal static class GatewayCommands
 
         foreach (var s in plan.Servers)
         {
-            Terminal.Info($"  {s.OriginalName} -> gateway '{s.Name}': {s.Config.Command} " +
+            Terminal.Info($"  {s.OriginalName} -> gateway '{s.Name}': {s.Config.Url ?? s.Config.Command} " +
                           $"({s.NewSecrets.Count} secret(s) to move: {string.Join(", ", s.NewSecrets.Select(x => x.Secret))})");
         }
 
@@ -429,6 +572,11 @@ internal static class GatewayCommands
                 Moves tokens from an existing MCP config into the vault and points the file at Unspoken.
           unspoken gateway add <name> [--env VAR=secret]... [--set VAR=value]... [--cwd dir] -- <command> [args]   [human proof]
                 Args may contain {{secret:NAME}}.
+          unspoken gateway add <name> --url https://host/mcp [--header "Authorization=Bearer {{secret:NAME}}"]...   [human proof]
+                A remote server (MCP Streamable HTTP; add --sse for the legacy HTTP+SSE transport). Credentials go only to that
+                URL; redirects are not followed.
+          unspoken gateway add <name> --url https://host/mcp --oauth [--client-id id] [--scope s]   [human proof]
+          unspoken gateway login <name>   Sign in (again) with OAuth in your browser; tokens go into the vault and renew themselves.
           unspoken gateway list | test <name> | rm <name>
         Agents see downstream tools as <name>__<tool>. Per-tool rules: unspoken policy set <agent> --tool-deny 'name.delete_*'
         """;

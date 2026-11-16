@@ -1,0 +1,8 @@
+Unspoken
+Copyright 2026 Nikolay Dimchev
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE). Unspoken Hub, the paid team server,
+is a separate proprietary product and is not part of this repository.
+
+Unspoken uses no third-party packages at runtime besides the .NET runtime and
+System.Security.Cryptography.ProtectedData (MIT License, Copyright (c) .NET Foundation and Contributors).

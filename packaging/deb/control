@@ -1,0 +1,10 @@
+Package: unspoken
+Version: {{VERSION}}
+Architecture: {{ARCH}}
+Maintainer: Nikolay Dimchev
+Section: utils
+Priority: optional
+Description: Your AI agents get access, not secrets.
+ Unspoken keeps API keys and passwords out of AI agents' context. Agents run
+ tools and send HTTP requests through Unspoken, which injects secrets and
+ redacts them from all output.

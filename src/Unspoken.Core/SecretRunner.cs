@@ -10,6 +10,9 @@ public sealed class RunOptions
     public string? WorkingDirectory { get; init; }
 
     public TimeSpan? Timeout { get; init; }
+
+    /// <summary>Called right after the child starts (e.g. to put it in a job object that dies with Unspoken).</summary>
+    public Action<Process>? Started { get; init; }
 }
 
 public sealed record RunResult(int ExitCode, bool TimedOut);
@@ -66,6 +69,8 @@ public static class SecretRunner
         {
             throw new UnspokenException($"Could not start '{command}'. Is it installed and on PATH?", ExitCode.NotFound);
         }
+
+        options.Started?.Invoke(process);
 
         if (!options.InheritStdin)
         {

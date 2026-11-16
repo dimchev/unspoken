@@ -24,6 +24,14 @@ public static partial class SecretName
     public static string ToEnvVar(string secretName) =>
         secretName.ToUpperInvariant().Replace('-', '_').Replace('.', '_');
 
+    /// <summary>"My Item/api key" -> "My-Item-api-key"; null if nothing usable is left or it's too long.</summary>
+    public static string? FromExternal(string external)
+    {
+        var chars = external.Select(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '-' ? c : '-').ToArray();
+        var name = new string(chars).Trim('-', '.', '_');
+        return name.Length is > 0 and <= 64 && NameRegex().IsMatch(name) ? name : null;
+    }
+
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")]
     private static partial Regex NameRegex();
 

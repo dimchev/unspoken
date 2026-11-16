@@ -16,9 +16,16 @@ internal static class HttpExecution
             openApprovalWindow, cancellationToken).ConfigureAwait(false);
         using (message)
         {
-            var response = await HttpBroker.SendAsync(broker.HttpHandler, message, prepared.Redactions, timeout, cancellationToken)
-                .ConfigureAwait(false);
-            return (response, prepared.Secrets);
+            try
+            {
+                var response = await HttpSender.SendAsync(broker.HttpHandler, message, prepared.Redactions, timeout, cancellationToken)
+                    .ConfigureAwait(false);
+                return (response, prepared.Secrets);
+            }
+            finally
+            {
+                broker.Release(prepared);
+            }
         }
     }
 
@@ -34,6 +41,75 @@ internal static class HttpExecution
             _ => throw new UnspokenException("--auth must be bearer:NAME, basic:USER:NAME or header:HEADER:NAME.", ExitCode.Usage),
         };
     }
+}
+
+/// <summary>The HTTP broker's transport (Core only builds and checks requests; it has no network code).</summary>
+internal static class HttpSender
+{
+    /// <summary>Sends without following redirects and returns a redacted, size-limited response.</summary>
+    public static async Task<BrokeredResponse> SendAsync(HttpMessageHandler? handler, HttpRequestMessage request,
+        IReadOnlyList<KeyValuePair<string, string>> redactions, TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        using var client = handler is null
+            ? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+            : new HttpClient(handler, disposeHandler: false);
+        client.Timeout = Timeout.InfiniteTimeSpan;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(timeout);
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new UnspokenException($"Request failed: {StreamRedactor.Redact(ex.Message, redactions)}");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new UnspokenException($"Request timed out after {(int)timeout.TotalSeconds}s.");
+        }
+
+        using (response)
+        {
+            var headers = response.Headers.Concat(response.Content.Headers)
+                .Select(h => new KeyValuePair<string, string>(h.Key,
+                    h.Key.Equals("set-cookie", StringComparison.OrdinalIgnoreCase)
+                        ? "[cookie hidden]"
+                        : StreamRedactor.Redact(string.Join(", ", h.Value), redactions)))
+                .ToList();
+
+            var mediaType = response.Content.Headers.ContentType?.MediaType ?? "";
+            string body;
+            var truncated = false;
+            if (request.Method == HttpMethod.Head)
+            {
+                body = "";
+            }
+            else if (IsText(mediaType))
+            {
+                using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false), Encoding.UTF8);
+                var buffer = new char[HttpBroker.MaxBodyChars + 1];
+                var read = await reader.ReadBlockAsync(buffer.AsMemory(), cts.Token).ConfigureAwait(false);
+                truncated = read > HttpBroker.MaxBodyChars;
+                body = StreamRedactor.Redact(new string(buffer, 0, Math.Min(read, HttpBroker.MaxBodyChars)), redactions);
+            }
+            else
+            {
+                var length = response.Content.Headers.ContentLength?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown";
+                body = $"[{length} bytes of {mediaType} not shown]";
+            }
+
+            return new BrokeredResponse((int)response.StatusCode, response.ReasonPhrase ?? "", headers, body, truncated);
+        }
+    }
+
+    private static bool IsText(string mediaType) =>
+        mediaType.Length == 0 || mediaType.StartsWith("text/", StringComparison.OrdinalIgnoreCase)
+        || mediaType.Contains("json", StringComparison.OrdinalIgnoreCase) || mediaType.Contains("xml", StringComparison.OrdinalIgnoreCase)
+        || mediaType.Contains("javascript", StringComparison.OrdinalIgnoreCase)
+        || mediaType.Equals("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase);
 }
 
 internal static class HttpCommands
@@ -119,7 +195,7 @@ internal static class HttpCommands
         vault.AllowHost(name, host);
         vault.Save();
         ctx.Audit.Record("allow-host", ok: true, secret: name, detail: host);
-        Terminal.Info($"'{name}' may now be sent to {host} (only via unspoken http / unspoken_http). Hosts: {string.Join(", ", vault.AllowedHostsOf(name))}");
+        Terminal.Info($"'{name}' may now be sent to {host} (by unspoken http, and by commands run with it through the sandbox proxy). Hosts: {string.Join(", ", vault.AllowedHostsOf(name))}");
         return 0;
     }
 

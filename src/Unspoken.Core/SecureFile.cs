@@ -33,7 +33,19 @@ internal static class SecureFile
                 fs.Flush(flushToDisk: true);
             }
 
-            File.Move(tmp, path, overwrite: true);
+            // Windows: antivirus or the indexer may hold the target for a moment.
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    File.Move(tmp, path, overwrite: true);
+                    break;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 5 && OperatingSystem.IsWindows())
+                {
+                    Thread.Sleep(50 * attempt);
+                }
+            }
         }
         finally
         {

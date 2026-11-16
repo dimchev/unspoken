@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Security.Cryptography;
 using Unspoken.Core;
+using Unspoken.Sources;
 
 namespace Unspoken.Cli;
 
@@ -9,7 +10,12 @@ internal sealed class Context(UnspokenPaths paths)
     public UnspokenPaths Paths { get; } = paths;
     public SessionStore Session { get; } = new(paths);
     public AuditLog Audit { get; } = new(paths);
-    public SecretBroker Broker => _broker ??= new SecretBroker(Paths, Session, Audit);
+    public SecretBroker Broker => _broker ??= new SecretBroker(Paths, Session, Audit)
+    {
+        SourceFactory = ExternalSources.Factory,
+        MinterFactory = DynamicMinters.Factory,
+        Attestor = new ProcessAttestor(),
+    };
     private SecretBroker? _broker;
 
     public void RequireVault() => Broker.RequireVault();
@@ -126,6 +132,7 @@ internal static class App
             }
 
             var ctx = new Context(UnspokenPaths.Resolve());
+            TeamStores.Remote ??= HubClient.Open;
             return command switch
             {
                 "setup" or "init" => Wizard.Run(ctx, rest),
@@ -152,6 +159,10 @@ internal static class App
                 "config" => ConfigCommand.Run(ctx, rest),
                 "source" or "sources" => SourceCommands.Source(ctx, rest),
                 "link" => SourceCommands.Link(ctx, rest),
+                "team" or "teams" => TeamCommands.Run(ctx, rest),
+                "hub" => await HubCommands.RunAsync(ctx, rest).ConfigureAwait(false),
+                "dynamic" => DynamicCommands.Run(ctx, rest),
+                "leases" => DynamicCommands.Leases(ctx, rest),
                 "http" => await HttpCommands.HttpAsync(ctx, rest).ConfigureAwait(false),
                 "allow-host" => HttpCommands.AllowHost(ctx, rest),
                 "deny-host" => HttpCommands.DenyHost(ctx, rest),

@@ -4,7 +4,9 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace Unspoken.Core;
+using Unspoken.Core;
+
+namespace Unspoken.Sources;
 
 public interface IAccessTokenProvider
 {
@@ -190,6 +192,9 @@ public abstract class CachedTokenProvider : IAccessTokenProvider
 {
     private string? _token;
     private DateTimeOffset _expires;
+
+    /// <summary>Expiry of the token last returned by <see cref="GetToken"/>.</summary>
+    public DateTimeOffset Expires => _expires;
 
     public string GetToken()
     {

@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Unspoken.Tests" />
+    <InternalsVisibleTo Include="Unspoken.Hub.Tests" />
   </ItemGroup>
 
 </Project>

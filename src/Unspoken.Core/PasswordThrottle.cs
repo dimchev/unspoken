@@ -15,6 +15,11 @@ public static class PasswordThrottle
 
     public static bool Enabled { get; set; }
 
+    /// <summary>Where to tell the user that someone guessed before their successful unlock (a typo or two isn't reported).</summary>
+    public static Action<string>? Warn { get; set; }
+
+    public const int ReportFrom = 3;
+
     public static TimeSpan DelayAfter(int failures) =>
         failures < FreeAttempts ? TimeSpan.Zero
             : TimeSpan.FromSeconds(Math.Min(MaxDelay.TotalSeconds, Math.Pow(2, failures - FreeAttempts + 1)));
@@ -83,6 +88,11 @@ public static class PasswordThrottle
             if (file is not null && failures > 0)
             {
                 File.Delete(file);
+                if (failures >= ReportFrom)
+                {
+                    Warn?.Invoke($"{failures.ToString(CultureInfo.InvariantCulture)} wrong master passwords were tried since the last " +
+                                 "successful unlock. If that wasn't you, something on this machine is guessing your password.");
+                }
             }
         }
 

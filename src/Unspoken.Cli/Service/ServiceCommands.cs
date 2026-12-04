@@ -161,7 +161,9 @@ internal static partial class ServiceCommands
         Terminal.Info($"  - systemd unit {UnitPath}, socket {settings.Socket}");
         if (user is not null && !a.Has("--no-migrate"))
         {
-            Terminal.Info($"  - move {user}'s existing vault into the service");
+            Terminal.Info(Migration.LookUp(user) is { } account && HasServiceData(settings, account)
+                ? $"  - keep the vault the service already has for {user} (this is an update)"
+                : $"  - move {user}'s existing vault into the service");
         }
 
         var risks = user is null ? [] : RootEquivalence.FindAsRoot(user);
@@ -256,6 +258,9 @@ internal static partial class ServiceCommands
         return 0;
     }
 
+    private static bool HasServiceData(ServiceSettings settings, Migration.UserAccount user) =>
+        settings.UserDataDir(user.Uid) is var dir && Directory.Exists(dir) && Directory.EnumerateFileSystemEntries(dir).Any();
+
     /// <summary>Copies the user's portable vault into the service's folder for their uid. Returns where the old folder went.</summary>
     private static string? Migrate(ServiceSettings settings, string binary, string userName, string? from)
     {
@@ -267,9 +272,15 @@ internal static partial class ServiceCommands
 
         var source = from ?? Path.Combine(user.Home, ".local", "share", "unspoken");
         var target = settings.UserDataDir(user.Uid);
-        if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any())
+        if (HasServiceData(settings, user))
         {
-            Terminal.Warn($"The service already has data for '{user.Name}' ({target}); not overwriting it. Old vault left at {source}.");
+            // Only a stat: root never opens paths in the user's home. Mention the home folder only if there is one.
+            if (File.Exists(Path.Combine(source, "vault.json")))
+            {
+                Terminal.Warn($"Kept the vault the service already has for '{user.Name}'. There is also a vault at {source}, which " +
+                              "hardened mode doesn't use and agents can copy; move what you need, then delete it.");
+            }
+
             return null;
         }
 

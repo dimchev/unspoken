@@ -56,7 +56,8 @@ internal static class Worker
         var host = new RemoteHost(channel, request, callerPid);
         Host.Current = host;
         ChildProcesses.Start = host.StartChild;
-        PasswordThrottle.Enabled = true; // the vault can't be copied out here, so online guessing is what remains
+        PasswordThrottle.Enabled = true;
+        PasswordThrottle.Warn = Terminal.Warn; // the vault can't be copied out here, so online guessing is what remains
         TeamStores.FolderStoresUnavailable =
             "Shared-folder teams don't work in hardened mode: the Unspoken service can't read your folders. Use an Unspoken Hub team.";
 

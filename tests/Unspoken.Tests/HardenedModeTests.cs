@@ -483,6 +483,34 @@ public class PasswordThrottleTests
     }
 
     [Fact]
+    public void A_successful_unlock_reports_guessing_but_not_a_typo()
+    {
+        using var home = new TestHome();
+        home.CreateVault();
+        var clock = new Clock(DateTimeOffset.UnixEpoch.AddDays(20000));
+        var warnings = new List<string>();
+        PasswordThrottle.Warn = warnings.Add;
+        try
+        {
+            Guess(home, clock, right: false);
+            Guess(home, clock, right: true);
+            Assert.Empty(warnings);
+
+            for (var i = 0; i < PasswordThrottle.ReportFrom; i++)
+            {
+                Guess(home, clock, right: false);
+            }
+
+            Guess(home, clock, right: true);
+            Assert.Contains("3 wrong master passwords", Assert.Single(warnings));
+        }
+        finally
+        {
+            PasswordThrottle.Warn = null;
+        }
+    }
+
+    [Fact]
     public void Wrong_guesses_lock_out_until_the_wait_is_over_and_success_resets()
     {
         using var home = new TestHome();

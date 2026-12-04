@@ -13,7 +13,9 @@ All notable changes. Versions are previews; nothing has been published yet.
 - Install moves your existing portable vault in, and uninstall moves every vault back. Both run as the user (setpriv),
   never as root on files in a home folder, and copy regular files only.
 - Master-password guesses are throttled in hardened mode: one at a time per vault, five free, then 2 s doubling up to
-  15 minutes.
+  15 minutes. After 3 or more wrong guesses, the next successful unlock tells you, in case it wasn't you.
+- Re-running `service install` (an update) keeps the service's vault and no longer claims an old vault was left in
+  your home when there is none.
 - `config set session|approval-duration` to a longer value now needs human proof (shorter values don't).
 - **Root-equivalence check:** hardened mode can't protect a user who can become root without a password. `service
   install` refuses for members of `docker`, `lxd`, `incus-admin`, `libvirt`, `disk` or users with `NOPASSWD` sudo unless

@@ -288,7 +288,7 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
         var sandbox = TryGetString(args["sandbox"], out var sb) ? sb : null;
 
         var prepared = await ApprovalFlow.PrepareAsync(broker, _agent, bindings, tags, Path.GetFileName(command),
-            openApprovalWindow, cancellationToken, argv: [command, .. arguments], cwd: cwd ?? Environment.CurrentDirectory).ConfigureAwait(false);
+            openApprovalWindow, cancellationToken, argv: [command, .. arguments], cwd: cwd ?? Host.Current.CurrentDirectory).ConfigureAwait(false);
         var stdout = new TailBuffer(MaxStdout);
         var stderr = new TailBuffer(MaxStderr);
         RunResult result;

@@ -117,7 +117,9 @@ internal static class ConfigCommand
         switch (key)
         {
             case "session":
-                c.SessionMinutes = (int)Math.Max(1, Duration.Parse(value).TotalMinutes);
+                var sessionMinutes = (int)Math.Max(1, Duration.Parse(value).TotalMinutes);
+                RequireHumanToLengthen(ctx, sessionMinutes > c.SessionMinutes, "Making unlocked sessions last longer");
+                c.SessionMinutes = sessionMinutes;
                 break;
             case "approval-popup":
                 c.ApprovalPopup = value.ToLowerInvariant() switch
@@ -131,7 +133,9 @@ internal static class ConfigCommand
                 c.ApprovalWaitSeconds = (int)Math.Clamp(Duration.Parse(value).TotalSeconds, 5, 600);
                 break;
             case "approval-duration":
-                c.ApprovalMinutes = (int)Math.Max(1, Duration.Parse(value).TotalMinutes);
+                var approvalMinutes = (int)Math.Max(1, Duration.Parse(value).TotalMinutes);
+                RequireHumanToLengthen(ctx, approvalMinutes > c.ApprovalMinutes, "Making approvals last longer by default");
+                c.ApprovalMinutes = approvalMinutes;
                 break;
             default:
                 throw new UnspokenException(Usage, ExitCode.Usage);
@@ -145,6 +149,15 @@ internal static class ConfigCommand
 
         Terminal.Info($"Saved {key} = {value}.");
         return 0;
+    }
+
+    /// <summary>Shortening is always fine; lengthening exposure needs the human (like loosening the sandbox).</summary>
+    private static void RequireHumanToLengthen(Context ctx, bool longer, string action)
+    {
+        if (longer && SecretVault.Exists(ctx.Paths))
+        {
+            CryptographicOperations.ZeroMemory(HumanGate.Require(ctx, action));
+        }
     }
 
     private static int SetHumanProof(Context ctx, string method)

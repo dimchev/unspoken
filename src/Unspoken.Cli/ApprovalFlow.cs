@@ -124,13 +124,13 @@ internal static class ApprovalFlow
 /// <summary>The approval pop-up: 'unspoken approve &lt;id&gt; --window-child' in its own window.</summary>
 internal static class ApprovalWindow
 {
-    public static bool TryOpen(string requestId) => PrivateWindow.TryOpen(["approve", requestId, "--window-child"]);
+    public static bool TryOpen(string requestId) => Host.Current.OpenWindow(["approve", requestId, "--window-child"]);
 
     public static int Run(Context ctx, string id)
     {
         try
         {
-            Console.Title = "Unspoken - approval request";
+            Host.Current.SetTitle("Unspoken - approval request");
             AccessRequest request;
             using (var vault = ctx.OpenVault(writable: false))
             {
@@ -155,7 +155,7 @@ internal static class ApprovalWindow
 
             while (true)
             {
-                var key = Console.ReadKey(intercept: true).Key;
+                var key = Host.Current.ReadKey().Key;
                 if (reviewable && (key == ConsoleKey.A || (key == ConsoleKey.E && request.Scope is not null)))
                 {
                     var anyCommand = key == ConsoleKey.E;
@@ -192,7 +192,7 @@ internal static class ApprovalWindow
         {
             Terminal.Info($"unspoken: {ex.Message}");
             Terminal.Info("Press any key to close.");
-            Console.ReadKey(intercept: true);
+            Host.Current.ReadKey();
             return (int)ex.Code;
         }
     }

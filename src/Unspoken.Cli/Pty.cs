@@ -389,7 +389,7 @@ internal static partial class PtyRunner
     /// <summary>Forwards keystrokes (or a test's input) to the child. A background thread: a blocked console read can't be cancelled.</summary>
     private static void StartInputPump(Stream? input, Stream ptyIn)
     {
-        var source = input ?? (OperatingSystem.IsWindows() && !Console.IsInputRedirected ? new ConsoleInput() : Console.OpenStandardInput());
+        var source = input ?? (OperatingSystem.IsWindows() && !Console.IsInputRedirected ? new ConsoleInput() : Host.Current.OpenStdin());
         new Thread(() =>
         {
             var buffer = new byte[1024];
@@ -620,45 +620,28 @@ internal static partial class PtyRunner
         IReadOnlyList<KeyValuePair<string, string>> redactions, TextWriter output, Stream? input, TimeSpan? timeout,
         CancellationToken cancellationToken)
     {
-        var psi = new ProcessStartInfo("script")
-        {
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = false,
-        };
-        if (OperatingSystem.IsMacOS())
-        {
-            foreach (var a in new[] { "-q", "/dev/null", command }.Concat(args))
-            {
-                psi.ArgumentList.Add(a);
-            }
-        }
-        else
-        {
-            foreach (var a in new[] { "-q", "-e", "-c", string.Join(' ', new[] { command }.Concat(args).Select(ShQuote)), "/dev/null" })
-            {
-                psi.ArgumentList.Add(a);
-            }
-        }
+        string[] scriptArgs = OperatingSystem.IsMacOS()
+            ? ["-q", "/dev/null", command, .. args]
+            : ["-q", "-e", "-c", string.Join(' ', new[] { command }.Concat(args).Select(ShQuote)), "/dev/null"];
 
-        foreach (var (key, value) in env)
-        {
-            psi.Environment[key] = value;
-        }
-
-        var saved = Console.IsInputRedirected ? null : Stty("-g", capture: true);
+        // Hardened mode: the client puts the user's terminal in raw mode; portable: stty on our own terminal.
+        var remote = Host.Current.IsRemote;
+        var saved = remote || !Host.Current.StdinIsTerminal ? null : Stty("-g", capture: true);
         if (saved is not null)
         {
             Stty("raw -echo", capture: false);
         }
+        else if (remote && Host.Current.StdinIsTerminal)
+        {
+            Host.Current.SetMode(TerminalMode.Raw);
+        }
 
         try
         {
-            using var process = Process.Start(psi) ?? throw new UnspokenException("Could not start script(1).");
+            using var process = ChildProcesses.Start(new ChildSpec("script", scriptArgs, env) { Stdin = ChildStdin.Pipe, RedirectStderr = false });
             var redactor = new StreamRedactor(output, redactions);
-            var outPump = PumpOutputAsync(process.StandardOutput.BaseStream, redactor);
-            StartInputPump(input, process.StandardInput.BaseStream);
+            var outPump = PumpOutputAsync(process.Output, redactor);
+            StartInputPump(input, process.Input!);
             using var cts = timeout is { } t ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : null;
             cts?.CancelAfter(timeout!.Value);
             var timedOut = false;
@@ -669,14 +652,14 @@ internal static partial class PtyRunner
             catch (OperationCanceledException)
             {
                 timedOut = !cancellationToken.IsCancellationRequested;
-                process.Kill(entireProcessTree: true);
+                process.Kill();
                 await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
             }
 
             await outPump.ConfigureAwait(false);
             return new RunResult(process.ExitCode, timedOut);
         }
-        catch (System.ComponentModel.Win32Exception)
+        catch (UnspokenException ex) when (ex.Code == ExitCode.NotFound)
         {
             throw new UnspokenException("'script' was not found; --tty needs it on Linux and macOS (util-linux / BSD).", ExitCode.NotFound);
         }
@@ -685,6 +668,10 @@ internal static partial class PtyRunner
             if (saved is not null)
             {
                 Stty(saved, capture: false);
+            }
+            else if (remote)
+            {
+                Host.Current.SetMode(TerminalMode.Line);
             }
         }
     }

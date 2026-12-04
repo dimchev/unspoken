@@ -42,7 +42,7 @@ internal static class Peek
         if (a.Has("--copy"))
         {
             var value = ReadWithHumanProof(ctx, name, "clipboard");
-            Clipboard.CopyWithAutoClear(value, seconds);
+            Host.Current.CopyToClipboard(value, seconds);
             Terminal.Info(OperatingSystem.IsWindows()
                 ? $"Copied '{name}'. Excluded from clipboard history and cloud sync; cleared in {seconds}s."
                 : OperatingSystem.IsMacOS()
@@ -63,7 +63,7 @@ internal static class Peek
             return 0;
         }
 
-        if (PrivateWindow.TryOpen(["peek", name, "--window-child", "--seconds", seconds.ToString(CultureInfo.InvariantCulture)]))
+        if (Host.Current.OpenWindow(["peek", name, "--window-child", "--seconds", seconds.ToString(CultureInfo.InvariantCulture)]))
         {
             Terminal.Info("Opened a private window. Type your master password there; the value is shown only in that window.");
             return 0;
@@ -114,7 +114,7 @@ internal static class Peek
     {
         try
         {
-            Console.Title = "Unspoken - private view";
+            Host.Current.SetTitle("Unspoken - private view");
             Terminal.Info("Unspoken - private view");
             Terminal.Info("This window is separate from your AI agent's terminal.");
             Terminal.Info();
@@ -125,7 +125,7 @@ internal static class Peek
         {
             Terminal.Info($"unspoken: {ex.Message}");
             Terminal.Info("Press any key to close.");
-            Console.ReadKey(intercept: true);
+            Host.Current.ReadKey();
             return (int)ex.Code;
         }
     }
@@ -140,7 +140,7 @@ internal static class Peek
 
     private static void Show(string name, string value, int seconds)
     {
-        if (Console.IsOutputRedirected)
+        if (!Host.Current.StdoutIsTerminal)
         {
             throw new UnspokenException("Output is redirected; refusing to print a secret.", ExitCode.Usage);
         }
@@ -158,15 +158,15 @@ internal static class Peek
             while (DateTime.UtcNow < deadline)
             {
                 Console.Out.Write($"\r  Closing in {(int)(deadline - DateTime.UtcNow).TotalSeconds + 1,3}s ");
-                if (Console.KeyAvailable)
+                if (Host.Current.KeyAvailable)
                 {
-                    var key = Console.ReadKey(intercept: true);
+                    var key = Host.Current.ReadKey();
                     if (key.Key != ConsoleKey.C)
                     {
                         break;
                     }
 
-                    Clipboard.CopyWithAutoClear(value, seconds);
+                    Host.Current.CopyToClipboard(value, seconds);
                     Console.Out.WriteLine("\r  Copied.                      ");
                 }
 
@@ -183,7 +183,7 @@ internal static class Peek
     {
         if (OperatingSystem.IsWindows())
         {
-            Console.Clear();
+            Host.Current.Clear();
         }
         else
         {
@@ -195,7 +195,7 @@ internal static class Peek
     {
         if (OperatingSystem.IsWindows())
         {
-            Console.Clear();
+            Host.Current.Clear();
         }
         else
         {
@@ -226,9 +226,10 @@ internal static class PrivateWindow
         ];
     }
     /// <summary>Re-launches unspoken with <paramref name="childArgs"/> in a new window. Args must be plain tokens.</summary>
-    public static bool TryOpen(string[] childArgs)
+    /// <param name="exe">The unspoken binary to run (hardened mode: the root-installed client); default: this one.</param>
+    public static bool TryOpen(string[] childArgs, string? exe = null)
     {
-        var exe = Environment.ProcessPath;
+        exe ??= Environment.ProcessPath;
         if (exe is null || System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name != "unspoken"
             || Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
             || childArgs.Any(a => a.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.'))))

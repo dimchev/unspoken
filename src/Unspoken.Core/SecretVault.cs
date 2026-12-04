@@ -81,13 +81,17 @@ public sealed class SecretVault : IDisposable
     public static byte[] UnwrapKey(UnspokenPaths paths, ReadOnlySpan<char> password)
     {
         var file = ReadFile(paths);
+        using var attempt = PasswordThrottle.Begin(paths);
         var kek = VaultCrypto.DeriveKek(password, file.Salt, file.Iterations);
         try
         {
-            return VaultCrypto.Open(kek, file.WrappedKey.ToSealed(), KeyAad);
+            var dek = VaultCrypto.Open(kek, file.WrappedKey.ToSealed(), KeyAad);
+            attempt.Succeeded();
+            return dek;
         }
         catch (CryptographicException)
         {
+            attempt.Failed();
             throw new UnspokenException("Wrong master password (or the vault file was modified).");
         }
         finally

@@ -200,6 +200,12 @@ internal static class Wizard
     {
         Terminal.Info("Step 6 of 6 - Connect your AI tools (MCP - recommended)");
         Terminal.Info("  Agents then get 'unspoken_run' and friends as built-in tools instead of shell commands.");
+        if (Host.Current.IsRemote)
+        {
+            Terminal.Info("  Hardened mode: connect them from your own account with: unspoken mcp install <client>  (see: unspoken mcp clients)");
+            return;
+        }
+
         var detected = McpInstaller.Clients().Where(McpInstaller.IsDetected).ToList();
         if (detected.Count == 0)
         {
@@ -232,6 +238,12 @@ internal static class Wizard
 
     private static void SetUpTeam(Context ctx, byte[] dek)
     {
+        if (Host.Current.IsRemote)
+        {
+            Terminal.Info("  Hardened mode supports Unspoken Hub teams only (the service can't read your folders): unspoken team join https://<hub>/...");
+            return;
+        }
+
         var folder = Terminal.Ask("  Path of the shared folder (as seen on this computer)");
         if (folder.Length == 0)
         {

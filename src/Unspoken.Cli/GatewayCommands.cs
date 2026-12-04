@@ -432,11 +432,9 @@ internal static class GatewayCommands
         Terminal.Info($"If no browser opens, visit: {url}");
         try
         {
-            var psi = OperatingSystem.IsWindows() ? new System.Diagnostics.ProcessStartInfo(url.ToString()) { UseShellExecute = true }
-                : new System.Diagnostics.ProcessStartInfo(OperatingSystem.IsMacOS() ? "open" : "xdg-open", url.ToString());
-            System.Diagnostics.Process.Start(psi)?.Dispose();
+            Host.Current.OpenBrowser(url.ToString());
         }
-        catch (System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or UnspokenException)
         {
             // No browser here: the printed URL works from any browser on this machine.
         }
@@ -506,7 +504,7 @@ internal static class GatewayCommands
         }
 
         var file = a.Positionals[0];
-        if (!File.Exists(file))
+        if (!Host.Current.UserFileExists(file))
         {
             throw new UnspokenException($"File not found: {file}", ExitCode.NotFound);
         }
@@ -549,7 +547,7 @@ internal static class GatewayCommands
 
         var agent = AgentName.Normalize(a.Get("--agent")) ?? McpInstaller.GuessAgent(file);
         McpInstaller.RewriteForGateway(file, plan.Servers.Select(s => s.OriginalName), agent, McpInstaller.ServerCommand(),
-            Environment.GetEnvironmentVariable("UNSPOKEN_HOME"), GatewayImport.SanitizedOriginal(root, plan));
+            Host.Current.IsRemote ? null : Environment.GetEnvironmentVariable("UNSPOKEN_HOME"), GatewayImport.SanitizedOriginal(root, plan));
 
         var moved = plan.Servers.Sum(s => s.NewSecrets.Count);
         ctx.Audit.Record("gateway", ok: true, detail: $"import {plan.Servers.Count} servers, {moved} secrets from {Path.GetFileName(file)}");

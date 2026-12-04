@@ -261,7 +261,9 @@ internal sealed partial class ProcessAttestor : IAgentAttestor
     private static List<string> LinuxAncestors()
     {
         var result = new List<string>();
-        var (parent, childStart) = LinuxStat(Environment.ProcessId);
+        // Hardened mode: start at the client that called the service (its pid comes from the kernel, SO_PEERCRED).
+        // The service can't read other users' /proc/<pid>/exe, so attestation fails closed there.
+        var (parent, childStart) = LinuxStat(Host.Current.CallerProcessId);
         for (var depth = 0; parent > 1 && depth < MaxDepth; depth++)
         {
             var (grandparent, start) = LinuxStat(parent);

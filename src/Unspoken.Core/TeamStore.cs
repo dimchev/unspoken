@@ -35,10 +35,15 @@ public static class TeamStores
     public static bool IsRemote(string location) =>
         location.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || location.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Set when shared-folder teams can't work here (hardened mode: the service can't read the user's folders).</summary>
+    public static string? FolderStoresUnavailable { get; set; }
+
     public static ITeamStore Open(string location, SecretVault vault) =>
         IsRemote(location)
             ? (Remote ?? throw new UnspokenException("Unspoken Hub support is not available in this build."))(location, vault)
-            : new FolderTeamStore(location);
+            : FolderStoresUnavailable is { } reason
+                ? throw new UnspokenException(reason, ExitCode.Usage)
+                : new FolderTeamStore(location);
 }
 
 /// <summary>A plain folder (SMB, OneDrive, Dropbox, git). No owner-only modes: it's shared on purpose.</summary>

@@ -37,7 +37,7 @@ internal static class HubCommands
         string credential;
         if (a.Has("--token-stdin") || HubClient.Discover(baseUrl).Authority is null)
         {
-            credential = Console.IsInputRedirected
+            credential = !Host.Current.StdinIsTerminal
                 ? Terminal.ReadAllStdin(TimeSpan.FromSeconds(5)).Trim()
                 : new string(Terminal.ReadSecret("Device token from the Hub admin (hidden): ")).Trim();
             if (!credential.StartsWith("uhd_", StringComparison.Ordinal))

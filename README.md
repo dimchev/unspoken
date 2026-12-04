@@ -441,6 +441,36 @@ mcp [--agent name] | mcp install <client> [--scope user|workspace] [--agent name
 Exit codes: `0` ok, `1` error, `2` usage / needs a human, `3` locked or no vault, `4` not found,
 `5` approval required, `6` denied by policy. `run` returns the child's exit code.
 
+## Hardened mode (Linux): agents can't read the vault or the session
+
+In the default (portable) mode, the vault and the unlocked session belong to your OS user, so anything running as you,
+including a prompt-injected agent with a shell, can read the session key. Hardened mode moves both into a system
+service running as its own account:
+
+```bash
+sudo unspoken service install      # service account 'unspoken', systemd unit, moves your existing vault in
+unspoken unlock                    # as you, same commands as before
+unspoken mcp install <client>      # again, so AI tools start the root-owned client
+unspoken config set human-proof fido2   # recommended, see below
+```
+
+- Every `unspoken` command becomes a thin client. It connects to `/run/unspoken/unspoken.sock`, and the kernel tells the
+  service who connected (`SO_PEERCRED`). That uid alone picks the vault (`/var/lib/unspoken/users/<uid>`, readable
+  only by the service). Programs started by `run`, the gateway's MCP servers and `run --tty` still run **as you**, in
+  your folder, with output masked as before.
+- Agents running as you can't read the vault or the session, can't ptrace the service, and can't ptrace the client
+  while you type a password. The client is root-owned, reads its settings only from root-owned
+  `/etc/unspoken/service.json`, and is marked non-dumpable. Master-password guesses are limited per vault: one at a
+  time, five free, then an exponential wait (up to 15 minutes).
+- Root never touches files in your home during install/uninstall: a helper running as you copies regular files only
+  (no symlinks).
+- `unspoken service status` shows the mode. `sudo unspoken service uninstall` copies every vault back to its owner.
+
+Limits (MVP): Linux with systemd only. Shared-folder teams are off (Hub teams work). Sources that use your CLI logins
+(`az`, `gcloud`, `aws`, `op`) don't see them, so use credentials stored in Unspoken. Process attestation (`--attest`)
+fails closed. `run` without `--tty` gets piped stdin. A password typed on a desktop shared with agents can still be
+keylogged, and a program could pose as the `unspoken` prompt: a FIDO2 key touch can't be replayed.
+
 ## How it protects secrets
 
 | Leak path | Protection |
@@ -449,7 +479,7 @@ Exit codes: `0` ok, `1` error, `2` usage / needs a human, `3` locked or no vault
 | Shell history, process list | Values are never arguments. They're passed to children through the environment only. |
 | `/tmp`, `%TEMP%` | Never used. Atomic writes go next to the target, in the private vault folder. |
 | Vault file, backups, sync | AES-256-GCM. A random 256-bit data key is wrapped by PBKDF2-SHA256 (600k iterations). Secret names, policies, requests and grants are all inside the encrypted payload. Tampering is detected. |
-| Unlocked session | Windows: DPAPI (bound to your user account and machine). macOS: login Keychain. Linux: owner-only file in RAM-backed `$XDG_RUNTIME_DIR`. Expires automatically. `lock` ends it now. Every `unlock` (and `passwd`) re-encrypts the vault under a **new data key**, so a session key copied earlier stops working. |
+| Unlocked session | Windows: DPAPI (bound to your user account and machine). macOS: login Keychain. Linux: owner-only file in RAM-backed `$XDG_RUNTIME_DIR`, or, in **hardened mode**, inside a separate service account agents can't read. Expires automatically. `lock` ends it now. Every `unlock` (and `passwd`) re-encrypts the vault under a **new data key**, so a session key copied earlier stops working. |
 | Clipboard | Windows: excluded from clipboard history and cloud sync. macOS: concealed/transient, this Mac only. Conditional auto-clear on both. Single paste on Linux. |
 | Prompt injection ("use prod-db") | Per-agent allow/deny lists, sensitive secrets, approvals bound to agent + secret + time window. |
 | "Who used my key?" | Hash-chained audit log (`audit --verify`). Records agent, secret **names**, program name, never values; names are encrypted, readable only when unlocked. |
@@ -470,6 +500,8 @@ Full threat model, per attacker: [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
   interfaces (MCP tools, `unspoken` commands); it is not a sandbox. Keep sessions short, `lock` when done, and run
   agents you don't fully trust in a container, VM or separate OS user with only the MCP connection to Unspoken.
   Each `unlock` replaces the data key, which limits a copied key to the vault as it was during that session.
+  On Linux, **hardened mode** (`sudo unspoken service install`) closes the session-key and vault-file part of this:
+  same-user code can then only *use* secrets the way agents are allowed to, not read them.
 - **Agent names are labels.** Without `--attest`, any agent can claim any name and get that name's policy and approvals;
   `policy set` and `policy list` say so. Keep `default` at least as strict as any unattested named policy.
 - **A child process that deliberately transforms or exfiltrates a secret.** The proxy sandbox stops programs that

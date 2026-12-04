@@ -56,7 +56,10 @@ internal static class Fido2Tools
         return colon > 0 ? first![..colon] : throw new UnspokenException("No security key found. Insert it and try again.", ExitCode.NotFound);
     }
 
-    private static string Run(string tool, string[] args, string stdin)
+    /// <summary>The tools run as the user (hardened mode: by the client), because the key is the user's device.</summary>
+    private static string Run(string tool, string[] args, string stdin) => Host.Current.RunTool(tool, args, stdin);
+
+    internal static string RunLocal(string tool, string[] args, string stdin)
     {
         var psi = new ProcessStartInfo(FindTool(tool) ?? tool)
         {
@@ -83,10 +86,10 @@ internal static class Fido2Tools
         return p.ExitCode == 0 ? output.Result : throw new UnspokenException($"{tool} failed (exit {p.ExitCode}).");
     }
 
-    private static bool OnPath(string tool) => FindTool(tool) is not null;
+    private static bool OnPath(string tool) => Host.Current.HasTool(tool);
 
     /// <summary>PATH, plus Homebrew's folders (apps started from the macOS Dock often lack them on PATH).</summary>
-    private static string? FindTool(string tool) =>
+    internal static string? FindTool(string tool) =>
         (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
         .Concat(OperatingSystem.IsMacOS() ? ["/opt/homebrew/bin", "/usr/local/bin"] : [])
         .Select(dir => Path.Combine(dir, tool))

@@ -92,6 +92,30 @@ account token) instead of CLI logins, and running untrusted agents in a containe
 here: such code can run inside the attested program (e.g. a VS Code terminal). Child sandboxing (0.15.0) limits where a
 child holding secrets can connect, not what same-user code outside Unspoken can do.
 
+**Hardened mode (Linux, 0.17.0) changes this.** The vault and the session live in a service running as its own account
+(`unspoken`); clients reach it over a unix socket, and the kernel-reported peer uid picks the vault. Same-user code then:
+
+- can't read the vault file, the session key or the service's memory (file modes, separate uid, `ProtectHome` etc.);
+- can't read the user's own client while a password is typed (`PR_SET_DUMPABLE 0`), nor redirect it to a fake service
+  (settings only from root-owned `/etc/unspoken/service.json`, never from the environment);
+- can still *use* secrets exactly as far as policies, sensitive tags and approvals allow (it is the user, after all),
+  and can still exfiltrate a value it was given via `run` (writing it to a file); masking is best-effort (a reversed or
+  re-encoded value isn't recognized);
+- can guess the master password only online: one guess at a time per vault, five free, then exponentially longer
+  waits (15-minute cap). It can use that to lock the user out for up to 15 minutes at a time;
+- can still keylog a password typed on a shared desktop (X11) or start a fake `unspoken` prompt from a shell alias.
+  Mitigation: FIDO2 human proof (the service checks a fresh challenge's signature itself, so a lying client can't fake
+  a touch).
+
+New surface: the service account can read every user's vault and session, so code execution as `unspoken` is a
+cross-user compromise. The service runs only its own root-owned binary under a hardened systemd unit (no capabilities,
+`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, private /tmp and devices). Commands that only make sense
+for a user (`__serve`, `service`, `__clipclear`) are refused inside it, and the client's environment is allow-listed.
+Install/uninstall never let root open paths in a user's home; a helper running as that user moves regular files only.
+Black-box tests (2026-12-04, container with real systemd; 41 attacks as a same-user agent plus a second user) found
+two problems, both fixed before release: root followed planted symlinks during migration (arbitrary root file
+overwrite/read), and settings that lengthen sessions/approvals weren't behind human proof.
+
 ### A4. Stolen laptop / disk / backup
 
 - Locked: the vault is AES-256-GCM; the data key needs the master password (PBKDF2-SHA256, 600k iterations).

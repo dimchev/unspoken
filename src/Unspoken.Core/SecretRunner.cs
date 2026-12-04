@@ -34,73 +34,35 @@ public static class SecretRunner
         CancellationToken cancellationToken = default)
     {
         options ??= new RunOptions();
-        if (options.WorkingDirectory is { } cwd && !Directory.Exists(cwd))
-        {
-            throw new UnspokenException($"Working directory not found: {cwd}", ExitCode.NotFound);
-        }
-
-        var psi = new ProcessStartInfo
-        {
-            FileName = ResolveExecutable(command),
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = !options.InheritStdin,
-            WorkingDirectory = options.WorkingDirectory ?? "",
-        };
-
-        foreach (var arg in arguments)
-        {
-            psi.ArgumentList.Add(arg);
-        }
-
-        foreach (var (name, value) in environment)
-        {
-            psi.Environment[name] = value;
-        }
 
         var secrets = redactSecrets.ToList();
-        using var process = new Process { StartInfo = psi };
-        try
+        using var child = ChildProcesses.Start(new ChildSpec(command, arguments, environment)
         {
-            process.Start();
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            throw new UnspokenException($"Could not start '{command}'. Is it installed and on PATH?", ExitCode.NotFound);
-        }
+            WorkingDirectory = options.WorkingDirectory,
+            Stdin = options.InheritStdin ? ChildStdin.Inherit : ChildStdin.Closed,
+        });
 
-        options.Started?.Invoke(process);
-
-        if (!options.InheritStdin)
+        if (child.Process is { } local)
         {
-            process.StandardInput.Close();
+            options.Started?.Invoke(local);
         }
 
         // Pumps are not cancelled: after a kill the pipes close and the pumps drain what's left.
-        var outPump = PumpAsync(process.StandardOutput, new StreamRedactor(stdout, secrets));
-        var errPump = PumpAsync(process.StandardError, new StreamRedactor(stderr, secrets));
+        var outPump = PumpAsync(new StreamReader(child.Output, System.Text.Encoding.UTF8), new StreamRedactor(stdout, secrets));
+        var errPump = PumpAsync(new StreamReader(child.Error!, System.Text.Encoding.UTF8), new StreamRedactor(stderr, secrets));
 
         using var timeout = options.Timeout is { } t ? new CancellationTokenSource(t) : new CancellationTokenSource();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var timedOut = false;
         try
         {
-            await process.WaitForExitAsync(linked.Token).ConfigureAwait(false);
+            await child.WaitForExitAsync(linked.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             timedOut = timeout.IsCancellationRequested;
-            try
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-                // Already exited.
-            }
-
-            await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+            child.Kill();
+            await child.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
             if (!timedOut)
             {
                 throw;
@@ -108,7 +70,7 @@ public static class SecretRunner
         }
 
         await Task.WhenAll(outPump, errPump).ConfigureAwait(false);
-        return new RunResult(process.ExitCode, timedOut);
+        return new RunResult(child.ExitCode, timedOut);
     }
 
     private static async Task PumpAsync(StreamReader reader, StreamRedactor redactor)

@@ -203,7 +203,7 @@ internal static class Commands
             return (SecretGenerator.Generate(length, a.Get("--charset") ?? "alnum"), true);
         }
 
-        if (Console.IsInputRedirected)
+        if (!Host.Current.StdinIsTerminal)
         {
             return (Terminal.ReadAllStdin(StdinTimeout), false);
         }
@@ -229,7 +229,7 @@ internal static class Commands
         }
 
         var file = a.Positionals[0];
-        if (!File.Exists(file))
+        if (!Host.Current.UserFileExists(file))
         {
             throw new UnspokenException($"File not found: {file}", ExitCode.NotFound);
         }
@@ -251,7 +251,7 @@ internal static class Commands
             ? HumanGate.Open(ctx, a.Has("--force") ? "Import with --force (may replace secrets)" : "Import (policy forbids creating)", writable: true)
             : ctx.OpenVault(writable: true);
 
-        foreach (var (key, value) in DotEnv.Parse(File.ReadAllLines(file)))
+        foreach (var (key, value) in DotEnv.Parse(Host.Current.ReadUserFile(file).ReplaceLineEndings("\n").Split('\n')))
         {
             if (only.Count > 0 && !only.Contains(key))
             {
@@ -364,7 +364,7 @@ internal static class Commands
                 ExitCode.Usage);
         }
 
-        if (a.Has("--tty") && (Console.IsInputRedirected || Console.IsOutputRedirected))
+        if (a.Has("--tty") && (!Host.Current.StdinIsTerminal || !Host.Current.StdoutIsTerminal))
         {
             throw new UnspokenException("--tty is for interactive programs in a terminal; stdin and stdout must not be redirected.", ExitCode.Usage);
         }
@@ -376,7 +376,7 @@ internal static class Commands
         }).ToList();
 
         var prepared = await ApprovalFlow.PrepareAsync(ctx.Broker, AgentName.FromEnvironment(), bindings, a.GetAll("--tag"),
-            Path.GetFileName(a.Rest[0]), argv: a.Rest, cwd: Environment.CurrentDirectory).ConfigureAwait(false);
+            Path.GetFileName(a.Rest[0]), argv: a.Rest, cwd: Host.Current.CurrentDirectory).ConfigureAwait(false);
 
         Console.CancelKeyPress += (_, e) => e.Cancel = true; // the child receives Ctrl+C itself
         RunResult result;

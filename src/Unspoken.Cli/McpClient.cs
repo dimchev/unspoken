@@ -527,16 +527,22 @@ internal sealed class HttpMcpConnection : IMcpConnection
 internal sealed class StdioMcpConnection : IMcpConnection
 {
     private readonly string _name;
-    private readonly Process _process;
+    private readonly IChildProcess _process;
+    private readonly StreamWriter _stdin;
+    private readonly StreamReader _stdout;
+    private readonly StreamReader _stderr;
     private readonly IReadOnlyList<KeyValuePair<string, string>> _redactions;
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonNode?>> _pending = new();
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private long _nextId;
 
-    private StdioMcpConnection(string name, Process process, IReadOnlyList<KeyValuePair<string, string>> redactions)
+    private StdioMcpConnection(string name, IChildProcess process, IReadOnlyList<KeyValuePair<string, string>> redactions)
     {
         _name = name;
         _process = process;
+        _stdin = new StreamWriter(process.Input!, new UTF8Encoding(false));
+        _stdout = new StreamReader(process.Output, Encoding.UTF8);
+        _stderr = new StreamReader(process.Error!, Encoding.UTF8);
         _redactions = redactions;
         _ = Task.Run(ReadLoopAsync);
         _ = Task.Run(StderrLoopAsync);
@@ -560,37 +566,22 @@ internal sealed class StdioMcpConnection : IMcpConnection
     public static StdioMcpConnection Start(string name, string command, IReadOnlyList<string> args, IReadOnlyDictionary<string, string> env,
         string? cwd, IReadOnlyList<KeyValuePair<string, string>> redactions)
     {
-        var psi = new ProcessStartInfo(SecretRunner.ResolveExecutable(command))
-        {
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardInputEncoding = new UTF8Encoding(false),
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-            WorkingDirectory = cwd ?? "",
-        };
-        foreach (var arg in args)
-        {
-            psi.ArgumentList.Add(arg);
-        }
-
-        foreach (var (key, value) in env)
-        {
-            psi.Environment[key] = value;
-        }
-
+        IChildProcess process;
         try
         {
-            var process = Process.Start(psi) ?? throw new UnspokenException($"Could not start '{command}'.");
-            ChildJob.Assign(process); // a gateway server holds tokens: it must not outlive Unspoken
-            return new StdioMcpConnection(name, process, redactions);
+            process = ChildProcesses.Start(new ChildSpec(command, args, env) { WorkingDirectory = cwd, Stdin = ChildStdin.Pipe });
         }
-        catch (System.ComponentModel.Win32Exception)
+        catch (UnspokenException ex) when (ex.Code == ExitCode.NotFound)
         {
             throw new UnspokenException($"Could not start '{command}' for gateway server '{name}'. Is it installed and on PATH?", ExitCode.NotFound);
         }
+
+        if (process.Process is { } local)
+        {
+            ChildJob.Assign(local); // a gateway server holds tokens: it must not outlive Unspoken
+        }
+
+        return new StdioMcpConnection(name, process, redactions);
     }
 
     public async Task<JsonNode?> RequestAsync(string method, JsonNode? parameters, CancellationToken cancellationToken)
@@ -619,10 +610,10 @@ internal sealed class StdioMcpConnection : IMcpConnection
     {
         try
         {
-            _process.StandardInput.Close();
+            _stdin.Close();
             if (!_process.WaitForExit(TimeSpan.FromSeconds(2)))
             {
-                _process.Kill(entireProcessTree: true);
+                _process.Kill();
             }
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException)
@@ -646,8 +637,8 @@ internal sealed class StdioMcpConnection : IMcpConnection
         await _writeLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            await _process.StandardInput.WriteLineAsync(Encoding.UTF8.GetString(buffer.ToArray())).ConfigureAwait(false);
-            await _process.StandardInput.FlushAsync().ConfigureAwait(false);
+            await _stdin.WriteLineAsync(Encoding.UTF8.GetString(buffer.ToArray())).ConfigureAwait(false);
+            await _stdin.FlushAsync().ConfigureAwait(false);
         }
         catch (IOException)
         {
@@ -663,7 +654,7 @@ internal sealed class StdioMcpConnection : IMcpConnection
     {
         try
         {
-            while (await _process.StandardOutput.ReadLineAsync().ConfigureAwait(false) is { } line)
+            while (await _stdout.ReadLineAsync().ConfigureAwait(false) is { } line)
             {
                 if (string.IsNullOrWhiteSpace(line))
                 {
@@ -726,7 +717,7 @@ internal sealed class StdioMcpConnection : IMcpConnection
     {
         try
         {
-            while (await _process.StandardError.ReadLineAsync().ConfigureAwait(false) is { } line)
+            while (await _stderr.ReadLineAsync().ConfigureAwait(false) is { } line)
             {
                 await Console.Error.WriteLineAsync($"[{_name}] {StreamRedactor.Redact(line, _redactions)}").ConfigureAwait(false);
             }

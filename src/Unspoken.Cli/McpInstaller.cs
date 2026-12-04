@@ -74,6 +74,11 @@ internal static class McpInstaller
     /// <summary>Path to launch, preferring the installed single-file binary over 'dotnet unspoken.dll'.</summary>
     public static string ServerCommand()
     {
+        if (Service.ServiceSettings.Installed() is { } hardened)
+        {
+            return hardened.ClientPath; // root-owned: an agent can't swap the program your AI tool starts
+        }
+
         var exe = Environment.ProcessPath;
         return exe is null || Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
             ? "unspoken"
@@ -132,7 +137,7 @@ internal static class McpInstaller
     /// <summary>Reads a JSON(C) config file (comments and trailing commas allowed).</summary>
     public static JsonObject ReadJsonObject(string path)
     {
-        var text = File.ReadAllText(path);
+        var text = Host.Current.ReadUserFile(path);
         if (string.IsNullOrWhiteSpace(text))
         {
             return [];
@@ -178,8 +183,8 @@ internal static class McpInstaller
             servers[ServerName] = ServerEntry(format, command, ["mcp", "--agent", agent], unspokenHome);
         }
 
-        File.WriteAllText(path + ".unspoken.bak", ToJson(sanitizedBackup) + Environment.NewLine);
-        File.WriteAllText(path, ToJson(root) + Environment.NewLine);
+        Host.Current.WriteUserFile(path + ".unspoken.bak", ToJson(sanitizedBackup) + Environment.NewLine);
+        Host.Current.WriteUserFile(path, ToJson(root) + Environment.NewLine);
     }
 
     /// <summary>Agent name for a config file, from where it lives.</summary>
@@ -297,9 +302,9 @@ internal static class McpCommand
             : AgentName.Normalize(Environment.GetEnvironmentVariable("UNSPOKEN_AGENT"));
 
         // stdout is the protocol channel: route any stray Console output to stderr.
-        var protocolOut = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+        var protocolOut = new StreamWriter(Host.Current.OpenStdout(), new UTF8Encoding(false)) { AutoFlush = true };
         Console.SetOut(Console.Error);
-        using var protocolIn = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+        using var protocolIn = new StreamReader(Host.Current.OpenStdin(), new UTF8Encoding(false));
         Terminal.Info($"unspoken MCP server {App.Version} ready (agent: {agent ?? "from client name"}).");
 
         await using var gateway = a.Has("--no-gateway") ? null : new McpGateway(ctx.Broker);

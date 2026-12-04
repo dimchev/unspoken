@@ -129,6 +129,16 @@ internal static class App
                     return 0;
                 case "__clipclear":
                     return Clipboard.ClearLater(rest);
+                case "__serve":
+                    return await Service.Worker.RunAsync().ConfigureAwait(false);
+                case "service":
+                    return await Service.ServiceCommands.RunAsync(rest).ConfigureAwait(false);
+            }
+
+            // Hardened mode: the vault lives in the Unspoken service; this process only relays.
+            if (!Host.Current.IsRemote && !Service.HardenedClient.RunsLocally(args) && Service.ServiceSettings.Installed() is { } hardened)
+            {
+                return Service.HardenedClient.Run(hardened, args);
             }
 
             var ctx = new Context(UnspokenPaths.Resolve());

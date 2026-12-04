@@ -2,6 +2,24 @@
 
 All notable changes. Versions are previews; nothing has been published yet.
 
+## 0.17.0 (unreleased) - hardened mode (Linux)
+
+- **`sudo unspoken service install`:** the vault and unlocked session move into a systemd service running as its own
+  account (`unspoken`), so agents running as you can no longer read the session key or the vault (attacker A3). Every
+  `unspoken` command becomes a client of `/run/unspoken/unspoken.sock`; the kernel-reported peer uid picks the vault.
+  Programs from `run`, gateway MCP servers and `run --tty` still run as you. `service status|install|uninstall|unit`.
+- The client is root-owned, non-dumpable, and reads its settings only from `/etc/unspoken/service.json`. Terminal input
+  goes over the socket in raw mode; passwords are never echoed.
+- Install moves your existing portable vault in, and uninstall moves every vault back. Both run as the user (setpriv),
+  never as root on files in a home folder, and copy regular files only.
+- Master-password guesses are throttled in hardened mode: one at a time per vault, five free, then 2 s doubling up to
+  15 minutes.
+- `config set session|approval-duration` to a longer value now needs human proof (shorter values don't).
+- Hardened-mode limits: Linux with systemd only; shared-folder teams off (Hub teams work); CLI-login sources don't see
+  your `az`/`gcloud`/`aws`/`op` logins; attestation fails closed. FIDO2 is recommended over a typed password.
+- Internals: `IHost` (terminal, windows, clipboard, files, tools) and `ChildProcesses.Start` abstract everything that
+  must happen on the user's side.
+
 ## 0.16.0 (unreleased) - security review fixes
 
 - **New data key on every unlock:** `unlock` and `passwd` re-encrypt the vault under a fresh random key. A session key

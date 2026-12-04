@@ -10,7 +10,7 @@ internal static class Terminal
     public const int MinPasswordLength = 12;
     private const int MaxSecretInput = 8192;
 
-    public static bool IsInteractive => !Console.IsInputRedirected;
+    public static bool IsInteractive => Host.Current.StdinIsTerminal;
 
     public static void Info(string message = "") => Console.Error.WriteLine(message);
 
@@ -31,13 +31,19 @@ internal static class Terminal
     {
         RequireInteractive("Typing a secret");
         Console.Error.Write(prompt);
+        if (Host.Current.ReadHiddenLine(MaxSecretInput) is { } line)
+        {
+            Console.Error.WriteLine();
+            return line;
+        }
+
         var buffer = new char[MaxSecretInput];
         var length = 0;
         try
         {
             while (true)
             {
-                var key = Console.ReadKey(intercept: true);
+                var key = Host.Current.ReadKey();
                 if (key.Key == ConsoleKey.Enter)
                 {
                     break;
@@ -117,7 +123,7 @@ internal static class Terminal
     {
         var read = Task.Run(() =>
         {
-            using var stdin = Console.OpenStandardInput();
+            using var stdin = Host.Current.OpenStdin();
             using var reader = new StreamReader(stdin, Encoding.UTF8);
             return reader.ReadToEnd();
         });
@@ -142,7 +148,7 @@ internal static class Terminal
     {
         RequireInteractive("This step");
         Console.Error.Write(defaultValue is null ? $"{prompt}: " : $"{prompt} [{defaultValue}]: ");
-        var answer = Console.ReadLine()?.Trim();
+        var answer = Host.Current.ReadLine()?.Trim();
         return string.IsNullOrEmpty(answer) ? defaultValue ?? "" : answer;
     }
 

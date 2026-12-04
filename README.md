@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/logo.svg" width="112" alt="Unspoken logo: a speech bubble with a keyhole">
+  <img src="docs/assets/logo.svg" width="112" alt="Unspoken logo: a U inside a hexagon">
 </p>
 
 <h1 align="center">Unspoken</h1>

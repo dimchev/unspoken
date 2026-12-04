@@ -1,8 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8b5cf6"/><stop offset="1" stop-color="#22d3ee"/></linearGradient><clipPath id="c"><rect width="64" height="64" rx="16"/></clipPath></defs><rect width="64" height="64" rx="16" fill="#0b0b14"/>
-  <circle cx="32" cy="30" r="21" fill="url(#g)"/>
-  <path d="M21 26.5 q3.4 -3.6 6.8 0 M36.2 26.5 q3.4 -3.6 6.8 0" fill="none" stroke="#0b0b14" stroke-width="2.8" stroke-linecap="round"/>
-  <path d="M21 40 C24 36.4 27.5 35.6 32 37.6 C36.5 35.6 40 36.4 43 40 C40 43.8 36.5 45.2 32 45.2 C27.5 45.2 24 43.8 21 40 Z" fill="#0b0b14"/>
-  <g clip-path="url(#c)"><g fill="none" stroke="#0b0b14" stroke-width="3.2" stroke-linejoin="round"><rect x="28.8" y="31" width="6.4" height="26" rx="3.2"/><path d="M22.5 52 C22.5 48.5 25 47 28 47 H38 C41 47 42.5 49 42.5 52 V70 H22.5 Z"/></g><g fill="#f8fafc"><rect x="28.8" y="31" width="6.4" height="26" rx="3.2"/><path d="M22.5 52 C22.5 48.5 25 47 28 47 H38 C41 47 42.5 49 42.5 52 V70 H22.5 Z"/></g>
-  <path d="M35.2 51.5 H41 M35.2 56 H41.5" stroke="#0b0b14" stroke-width="1.4" stroke-linecap="round" stroke-opacity=".35"/>
-  <rect x="30.3" y="32.6" width="3.4" height="4.6" rx="1.7" fill="#fff" fill-opacity=".5"/></g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8b5cf6"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="#0b0b14"/>
+  <path d="M19 11 H45 A9 9 0 0 1 54 20 V36 A9 9 0 0 1 45 45 H28 L18 53.5 V44.5 A9 9 0 0 1 10 36 V20 A9 9 0 0 1 19 11 Z" fill="url(#g)"/>
+  <circle cx="32" cy="24.5" r="5" fill="#0b0b14"/>
+  <path d="M29.3 27.5 L28.2 36.5 H35.8 L34.7 27.5 Z" fill="#0b0b14"/>
 </svg>

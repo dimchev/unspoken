@@ -466,6 +466,14 @@ unspoken config set human-proof fido2   # recommended, see below
   (no symlinks).
 - `unspoken service status` shows the mode. `sudo unspoken service uninstall` copies every vault back to its owner.
 
+**It only works if your user can't become root without a password.** Members of `docker` (rootful), `lxd`,
+`incus-admin`, `libvirt` or `disk`, and users with `NOPASSWD` sudo rules, can read any file as root, for example
+through a container that mounts the host's disk. So can every agent running as them. Unspoken checks this: `service
+install` refuses (unless `--accept-root-equivalent`), and `unspoken status`, `service status` and `setup` say
+"NOT effective" with the reason. Fix one of: leave the group (`sudo gpasswd -d $USER docker`, log in again, use `sudo
+docker`), switch to rootless Docker/Podman, remove `NOPASSWD` rules, or run your agents as a separate OS user that has
+none of these.
+
 Limits (MVP): Linux with systemd only. Shared-folder teams are off (Hub teams work). Sources that use your CLI logins
 (`az`, `gcloud`, `aws`, `op`) don't see them, so use credentials stored in Unspoken. Process attestation (`--attest`)
 fails closed. `run` without `--tty` gets piped stdin. A password typed on a desktop shared with agents can still be

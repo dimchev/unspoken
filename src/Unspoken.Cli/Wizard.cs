@@ -29,6 +29,11 @@ internal static class Wizard
         Terminal.Info($"  Vault folder:   {paths.DataDir}");
         Terminal.Info($"  Unlock storage: {paths.SessionProtection}");
         Terminal.Info();
+        if (Host.Current.IsRemote && Service.RootEquivalence.ForServicePeer() is { Reasons.Length: > 0 } peer)
+        {
+            Terminal.Warn(Service.RootEquivalence.Explain(peer.User, peer.Reasons));
+            Terminal.Info();
+        }
 
         char[] password;
         if (automated)

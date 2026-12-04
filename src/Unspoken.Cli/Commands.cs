@@ -110,6 +110,12 @@ internal static class Commands
             }
 
             Console.WriteLine($"Session:  {info.SessionProtection}");
+            if (Host.Current.IsRemote && Service.RootEquivalence.ForServicePeer() is { } peer)
+            {
+                Console.WriteLine(peer.Reasons.Length == 0
+                    ? "Mode:     hardened (agents running as you can't read the vault or session)"
+                    : $"Mode:     hardened, but NOT effective for '{peer.User}' ({Service.RootEquivalence.Short(peer.Reasons)}). See: unspoken service status");
+            }
         }
 
         return info.Unlocked ? 0 : (int)ExitCode.Locked;

@@ -68,6 +68,9 @@ internal interface IHost
 
     bool HasTool(string tool);
 
+    /// <summary>The user's own 'sudo -n -l' output (null if sudo wants a password or isn't there). Never prompts.</summary>
+    string? ListSudoRules();
+
     /// <summary>Runs a helper tool (fido2-*) as the user; stderr goes to the user's terminal. Returns stdout.</summary>
     string RunTool(string tool, string[] args, string stdin);
 
@@ -154,6 +157,8 @@ internal sealed class LocalHost : IHost
     }
 
     public bool HasTool(string tool) => Fido2Tools.FindTool(tool) is not null;
+
+    public string? ListSudoRules() => OperatingSystem.IsWindows() ? null : Service.RootEquivalence.Run("sudo", "-n", "-l");
 
     public string RunTool(string tool, string[] args, string stdin) => Fido2Tools.RunLocal(tool, args, stdin);
 

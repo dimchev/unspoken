@@ -107,6 +107,14 @@ child holding secrets can connect, not what same-user code outside Unspoken can 
   Mitigation: FIDO2 human proof (the service checks a fresh challenge's signature itself, so a lying client can't fake
   a touch).
 
+Precondition: the user must not be root-equivalent. Members of `docker` (rootful), `lxd`, `incus-admin`, `libvirt` or
+`disk`, and users with `NOPASSWD` sudo, can become root without a password, and so can their agents (a container
+mounting `/var/lib/unspoken` reads every vault). No local design can protect against root; Unspoken detects these cases
+instead (`service install` refuses without `--accept-root-equivalent`; `status`, `service status` and `setup` report
+"NOT effective"). Sudo rules are read with `sudo -n -l` as the user (never prompts, logs nothing). Found on the author's
+own machine during the 2026-12-04 test: the `docker` group read the vault file. For such users the remaining answer is
+keeping secrets off the machine entirely (Hub-side execution, roadmap).
+
 New surface: the service account can read every user's vault and session, so code execution as `unspoken` is a
 cross-user compromise. The service runs only its own root-owned binary under a hardened systemd unit (no capabilities,
 `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, private /tmp and devices). Commands that only make sense

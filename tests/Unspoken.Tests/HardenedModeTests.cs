@@ -168,6 +168,8 @@ internal sealed class FakeLocal : IHost
     public void CopyToClipboard(string value, int seconds) => Calls.Add($"clipboard {value.Length} chars");
     public void OpenBrowser(string url) => Calls.Add("browser " + url);
     public bool HasTool(string tool) => false;
+    public string? SudoRules { get; set; }
+    public string? ListSudoRules() => SudoRules;
     public string RunTool(string tool, string[] args, string stdin) => throw new NotSupportedException();
     public bool UserFileExists(string path) => Files.ContainsKey(path);
     public string ReadUserFile(string path) => Files[path];
@@ -347,6 +349,17 @@ public class HardenedModeTests(ServiceFixture service) : IClassFixture<ServiceFi
     }
 
     [Fact]
+    public void Status_says_when_hardened_mode_cannot_protect_the_user()
+    {
+        var local = new FakeLocal { SudoRules = "User x may run the following commands:\n    (ALL) NOPASSWD: ALL\n" };
+
+        var result = service.Run(["status"], local: local);
+
+        Assert.Contains("NOT effective", result.Stdout, StringComparison.Ordinal);
+        Assert.Contains("passwordless sudo", result.Stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Shared_folder_teams_are_refused_with_a_clear_message()
     {
         var result = service.Run(["team", "create", "acme", Path.Combine(service.Root, "shared")]);
@@ -400,11 +413,29 @@ public class HardenedModeUnitTests
     [Fact]
     public void Root_equivalent_groups_are_flagged()
     {
-        var risky = ServiceCommands.RiskyGroups(["srv", "wheel", "docker", "libvirt", "docker", "vboxusers"]);
+        var risky = RootEquivalence.RiskyGroups(["srv", "wheel", "docker", "libvirt", "docker", "vboxusers", "disk"]);
 
-        Assert.Equal(["docker", "libvirt"], risky);
-        Assert.Empty(ServiceCommands.RiskyGroups(["srv", "wheel", "audio"]));
-        Assert.Contains("gpasswd -d srv docker", ServiceCommands.RootEquivalentWarning("srv", risky), StringComparison.Ordinal);
+        Assert.Equal(["docker", "libvirt", "disk"], risky);
+        Assert.Empty(RootEquivalence.RiskyGroups(["srv", "wheel", "audio", "kvm"]));
+        Assert.Contains("gpasswd -d srv", RootEquivalence.Explain("srv", ["docker group"]), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("User srv may run the following commands:\n    (ALL) NOPASSWD: ALL\n", "NOPASSWD: ALL")]
+    [InlineData("User srv may run:\n    (ALL : ALL) ALL\n", null)]
+    [InlineData("User srv may run:\n    (root) NOPASSWD: /usr/bin/systemctl restart nginx\n", "some commands")]
+    public void Passwordless_sudo_is_flagged(string output, string? expected)
+    {
+        var risks = RootEquivalence.SudoRisks(output);
+
+        if (expected is null)
+        {
+            Assert.Empty(risks);
+        }
+        else
+        {
+            Assert.Contains(expected, Assert.Single(risks), StringComparison.Ordinal);
+        }
     }
 
     [Fact]

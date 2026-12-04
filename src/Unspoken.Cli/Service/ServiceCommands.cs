@@ -60,7 +60,15 @@ internal static partial class ServiceCommands
         }
 
         Console.WriteLine("Mode:     hardened (vault and session live in the Unspoken service, account '" + settings.ServiceUser + "')");
-        WarnAboutRootEquivalentGroups(Environment.UserName);
+        var risks = RootEquivalence.Find(Environment.UserName, Host.Current.ListSudoRules());
+        Console.WriteLine(risks.Length == 0
+            ? $"Protects: yes, for '{Environment.UserName}' (no root-equivalent groups found)"
+            : $"Protects: NO, for '{Environment.UserName}' ({RootEquivalence.Short(risks)})");
+        if (risks.Length > 0)
+        {
+            Terminal.Warn(RootEquivalence.Explain(Environment.UserName, risks));
+        }
+
         Console.WriteLine($"Socket:   {settings.Socket}");
         Console.WriteLine($"Client:   {settings.ClientPath}");
         using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -134,7 +142,7 @@ internal static partial class ServiceCommands
 
     private static int Install(string[] args)
     {
-        var a = ParsedArgs.Parse(args, ["--binary", "--user", "--from"], ["--no-migrate", "--yes"]);
+        var a = ParsedArgs.Parse(args, ["--binary", "--user", "--from"], ["--no-migrate", "--yes", "--accept-root-equivalent"]);
         RequireRootOnLinux("install");
 
         var settings = ServiceSettings.Defaults;
@@ -156,7 +164,27 @@ internal static partial class ServiceCommands
             Terminal.Info($"  - move {user}'s existing vault into the service");
         }
 
-        if (!a.Has("--yes") && !Terminal.Confirm("Continue?", defaultYes: true))
+        var risks = user is null ? [] : RootEquivalence.FindAsRoot(user);
+        if (risks.Length > 0)
+        {
+            Terminal.Info();
+            Terminal.Warn(RootEquivalence.Explain(user!, risks));
+            if (!a.Has("--accept-root-equivalent"))
+            {
+                if (a.Has("--yes") || !Terminal.IsInteractive)
+                {
+                    throw new UnspokenException("Not installing: it wouldn't protect '" + user + "'. Fix the above first, or install anyway " +
+                                                "with --accept-root-equivalent.", ExitCode.Usage);
+                }
+
+                if (!Terminal.Confirm("Install anyway (it won't protect this user until that's fixed)?", defaultYes: false))
+                {
+                    return (int)ExitCode.Error;
+                }
+            }
+        }
+
+        if (!a.Has("--yes") && risks.Length == 0 && !Terminal.Confirm("Continue?", defaultYes: true))
         {
             return (int)ExitCode.Error;
         }
@@ -210,17 +238,15 @@ internal static partial class ServiceCommands
         Cli.Service.Daemon.Chmod(ServiceSettings.SystemConfig, (UnixFileMode)0b110_100_100);
 
         Terminal.Info();
-        Terminal.Info("Hardened mode is on. Every 'unspoken' command now runs inside the service.");
+        Terminal.Info(risks.Length == 0
+            ? "Hardened mode is on. Every 'unspoken' command now runs inside the service."
+            : $"Hardened mode is installed, but it does NOT protect '{user}' yet ({RootEquivalence.Short(risks)}). " +
+              "Check again after fixing it: unspoken service status");
         Terminal.Info("Next, as your normal user:");
         Terminal.Info("  unspoken unlock                         (sessions now live in the service, not in your account)");
         Terminal.Info("  unspoken mcp install <client>           (again, so your AI tools start the root-owned client)");
         Terminal.Info("  unspoken config set human-proof fido2   (recommended: a password typed on a desktop shared with agents");
         Terminal.Info("                                           can be keylogged; a key touch can't)");
-        if (user is not null)
-        {
-            WarnAboutRootEquivalentGroups(user);
-        }
-
         if (migratedFrom is not null)
         {
             Terminal.Warn($"Your old vault folder was renamed to {migratedFrom}. It's still encrypted, but an agent could copy it and try " +
@@ -334,27 +360,6 @@ internal static partial class ServiceCommands
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
-
-    /// <summary>Groups whose members can get root without a password (containers or VMs that mount the host's disk).</summary>
-    internal static readonly string[] RootEquivalentGroups = ["docker", "lxd", "incus-admin", "libvirt"];
-
-    internal static string[] RiskyGroups(IEnumerable<string> groups) =>
-        groups.Where(g => RootEquivalentGroups.Contains(g, StringComparer.Ordinal)).Distinct(StringComparer.Ordinal).ToArray();
-
-    internal static string RootEquivalentWarning(string user, string[] groups) =>
-        $"'{user}' is in the group{(groups.Length > 1 ? "s" : "")} {string.Join(", ", groups)}. Members can start containers or VMs that " +
-        "read any file as root, including the service's vaults and sessions, and so can every agent running as " +
-        $"'{user}'. Hardened mode can't protect against that. Remove the membership (sudo gpasswd -d {user} {groups[0]}, then " +
-        "log in again) and use sudo or rootless Docker/Podman instead.";
-
-    private static void WarnAboutRootEquivalentGroups(string user)
-    {
-        var result = Exec("id", ["-Gn", user]);
-        if (result.Code == 0 && RiskyGroups(result.Output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) is { Length: > 0 } risky)
-        {
-            Terminal.Warn(RootEquivalentWarning(user, risky));
-        }
-    }
 
     private static void RequireRootOnLinux(string what)
     {

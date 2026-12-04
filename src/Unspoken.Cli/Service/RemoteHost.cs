@@ -495,6 +495,8 @@ internal sealed class RemoteHost : IHost
 
     public void OpenBrowser(string url) => Call(new JsonObject { ["kind"] = "browser", ["url"] = url });
 
+    public string? ListSudoRules() => Json.Str(Call(new JsonObject { ["kind"] = "sudoRules" }), "stdout");
+
     public bool HasTool(string tool) => Json.Bool(Call(new JsonObject { ["kind"] = "hasTool", ["tool"] = tool }), "result");
 
     public string RunTool(string tool, string[] args, string stdin) =>

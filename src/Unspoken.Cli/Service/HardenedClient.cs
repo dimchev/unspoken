@@ -316,6 +316,8 @@ internal sealed class ClientSession(ServiceSettings settings, FrameChannel chann
 
                 local.OpenBrowser(url);
                 return [];
+            case "sudoRules": // fixed command, no arguments from the service
+                return new JsonObject { ["stdout"] = local.ListSudoRules() };
             case "hasTool":
                 return new JsonObject { ["result"] = IsFido2Tool(op) && local.HasTool(Json.Str(op, "tool")!) };
             case "runTool":

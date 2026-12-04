@@ -15,6 +15,9 @@ All notable changes. Versions are previews; nothing has been published yet.
 - Master-password guesses are throttled in hardened mode: one at a time per vault, five free, then 2 s doubling up to
   15 minutes.
 - `config set session|approval-duration` to a longer value now needs human proof (shorter values don't).
+- **Root-equivalence check:** hardened mode can't protect a user who can become root without a password. `service
+  install` refuses for members of `docker`, `lxd`, `incus-admin`, `libvirt`, `disk` or users with `NOPASSWD` sudo unless
+  `--accept-root-equivalent`; `unspoken status`, `service status` and `setup` report "NOT effective" and how to fix it.
 - Hardened-mode limits: Linux with systemd only; shared-folder teams off (Hub teams work); CLI-login sources don't see
   your `az`/`gcloud`/`aws`/`op` logins; attestation fails closed. FIDO2 is recommended over a typed password.
 - Internals: `IHost` (terminal, windows, clipboard, files, tools) and `ChildProcesses.Start` abstract everything that

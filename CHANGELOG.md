@@ -71,7 +71,7 @@ All notable changes. Versions are previews; nothing has been published yet.
   + notarization hooks, archives, `SHA256SUMS.txt`, CycloneDX SBOM, rendered winget / Homebrew manifests, `.deb`).
 - Hub container image (chiseled, non-root; in the Hub repo).
 - GitHub Actions: CI on Windows / Linux / macOS, tag-triggered draft releases, docs site (mkdocs).
-- `SECURITY.md` (reporting policy) and `docs/SECURITY-REVIEW.md` (external review packet).
+- `SECURITY.md` (reporting policy) and an external review packet for auditors.
 - Pricing: free hosted **Starter** plan (3 people, 1 team, 5 devices; no SSO or approvals; created instantly with an
   owner device token, 3 sign-ups per IP and hour); Team €9 / €7 yearly and Business €18 / €15 yearly per active
   person; **devices (AI agents, CI, servers) no longer count as seats**; 30-day trial without a card (Stripe cancels at

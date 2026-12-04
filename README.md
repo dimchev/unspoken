@@ -441,7 +441,7 @@ mcp [--agent name] | mcp install <client> [--scope user|workspace] [--agent name
 Exit codes: `0` ok, `1` error, `2` usage / needs a human, `3` locked or no vault, `4` not found,
 `5` approval required, `6` denied by policy. `run` returns the child's exit code.
 
-## Hardened mode (Linux): agents can't read the vault or the session
+## Hardened mode (Linux preview): agents can't read the vault or the session
 
 In the default (portable) mode, the vault and the unlocked session belong to your OS user, so anything running as you,
 including a prompt-injected agent with a shell, can read the session key. Hardened mode moves both into a system
@@ -573,8 +573,7 @@ Verify a download: `sha256sum -c SHA256SUMS.txt --ignore-missing` (Linux/macOS) 
 
 ## Security
 
-Report vulnerabilities privately; see [SECURITY.md](SECURITY.md). Threat model: [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md);
-review packet for auditors: [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md).
+Report vulnerabilities privately; see [SECURITY.md](SECURITY.md). Threat model: [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
 
 ## License
 
@@ -585,17 +584,17 @@ commercial licence; its source is not public. Copyright 2026 Nikolay Dimchev.
 
 ## Status and roadmap
 
-**0.15.0 preview.** Not independently audited. Windows is tested. **macOS and Linux build cleanly but have not been run
-yet** (no Mac or Linux machine was available). Their platform logic (paths, Terminal script quoting, config locations)
-is unit-tested.
+**0.17.0 preview.** Not independently audited. Windows and Linux are tested (Linux on Arch and Debian, including
+hardened mode, which is a **Linux preview**). **macOS builds cleanly but has not been run yet**; its platform logic
+(paths, Terminal script quoting, config locations) is unit-tested.
 FIDO2 enrolment/verification against a **real** security key has not been run yet: the verifier is
 tested with real signatures from software authenticators, and the native API binding is tested, but no key has been
-touched. See [docs/HANDOFF.md](docs/HANDOFF.md).
+touched.
 
 Next:
 
-- **macOS and Linux verification** on real machines (Keychain session, Terminal window, pasteboard, libfido2; Linux sessions, file modes, terminal emulators, clipboard tools).
-- **Full development plan: [docs/ROADMAP.md](docs/ROADMAP.md)** (HTTP broker, MCP gateway, teams, more vault sources, short-lived credentials, ...).
+- **macOS verification** on a real machine (Keychain session, Terminal window, pasteboard, libfido2).
+- **Hardened mode for Windows and macOS.**
 - **Hands-on verification** of FIDO2 keys, the approval pop-up and Azure Key Vault on real hardware/accounts.
 - **Touch ID** (fingerprint) as a macOS human-proof method.
 - **PTY passthrough** for `run`, so interactive programs work.

@@ -19,9 +19,4 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Threat model: THREAT-MODEL.md
-  - Security review packet: SECURITY-REVIEW.md
-  - Roadmap: ROADMAP.md
   - Changelog: CHANGELOG.md
-# HANDOFF.md is an internal working document and stays out of the site.
-exclude_docs: |
-  HANDOFF.md

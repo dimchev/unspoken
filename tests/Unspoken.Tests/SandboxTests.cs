@@ -126,7 +126,7 @@ public class SandboxTests
     {
         if (!OperatingSystem.IsWindows())
         {
-            return; // Linux (unshare) and macOS (sandbox-exec) need a real machine: see HANDOFF
+            return; // Linux (unshare) and macOS (sandbox-exec) need a real machine
         }
 
         var curl = Path.Combine(Environment.SystemDirectory, "curl.exe");

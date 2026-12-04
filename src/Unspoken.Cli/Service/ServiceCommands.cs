@@ -60,6 +60,7 @@ internal static partial class ServiceCommands
         }
 
         Console.WriteLine("Mode:     hardened (vault and session live in the Unspoken service, account '" + settings.ServiceUser + "')");
+        WarnAboutRootEquivalentGroups(Environment.UserName);
         Console.WriteLine($"Socket:   {settings.Socket}");
         Console.WriteLine($"Client:   {settings.ClientPath}");
         using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -215,6 +216,11 @@ internal static partial class ServiceCommands
         Terminal.Info("  unspoken mcp install <client>           (again, so your AI tools start the root-owned client)");
         Terminal.Info("  unspoken config set human-proof fido2   (recommended: a password typed on a desktop shared with agents");
         Terminal.Info("                                           can be keylogged; a key touch can't)");
+        if (user is not null)
+        {
+            WarnAboutRootEquivalentGroups(user);
+        }
+
         if (migratedFrom is not null)
         {
             Terminal.Warn($"Your old vault folder was renamed to {migratedFrom}. It's still encrypted, but an agent could copy it and try " +
@@ -328,6 +334,27 @@ internal static partial class ServiceCommands
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
+
+    /// <summary>Groups whose members can get root without a password (containers or VMs that mount the host's disk).</summary>
+    internal static readonly string[] RootEquivalentGroups = ["docker", "lxd", "incus-admin", "libvirt"];
+
+    internal static string[] RiskyGroups(IEnumerable<string> groups) =>
+        groups.Where(g => RootEquivalentGroups.Contains(g, StringComparer.Ordinal)).Distinct(StringComparer.Ordinal).ToArray();
+
+    internal static string RootEquivalentWarning(string user, string[] groups) =>
+        $"'{user}' is in the group{(groups.Length > 1 ? "s" : "")} {string.Join(", ", groups)}. Members can start containers or VMs that " +
+        "read any file as root, including the service's vaults and sessions, and so can every agent running as " +
+        $"'{user}'. Hardened mode can't protect against that. Remove the membership (sudo gpasswd -d {user} {groups[0]}, then " +
+        "log in again) and use sudo or rootless Docker/Podman instead.";
+
+    private static void WarnAboutRootEquivalentGroups(string user)
+    {
+        var result = Exec("id", ["-Gn", user]);
+        if (result.Code == 0 && RiskyGroups(result.Output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) is { Length: > 0 } risky)
+        {
+            Terminal.Warn(RootEquivalentWarning(user, risky));
+        }
+    }
 
     private static void RequireRootOnLinux(string what)
     {

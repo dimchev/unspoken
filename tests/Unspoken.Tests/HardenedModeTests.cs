@@ -398,6 +398,16 @@ public class HardenedModeUnitTests
     }
 
     [Fact]
+    public void Root_equivalent_groups_are_flagged()
+    {
+        var risky = ServiceCommands.RiskyGroups(["srv", "wheel", "docker", "libvirt", "docker", "vboxusers"]);
+
+        Assert.Equal(["docker", "libvirt"], risky);
+        Assert.Empty(ServiceCommands.RiskyGroups(["srv", "wheel", "audio"]));
+        Assert.Contains("gpasswd -d srv docker", ServiceCommands.RootEquivalentWarning("srv", risky), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Keys_are_decoded_from_raw_terminal_bytes()
     {
         var input = new InputBuffer();

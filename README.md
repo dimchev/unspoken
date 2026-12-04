@@ -1,6 +1,33 @@
-# Unspoken
+<p align="center">
+  <img src="docs/assets/logo.svg" width="112" alt="Unspoken logo: a shushing face, finger in front of the lips">
+</p>
 
-**Your AI agents get access, not secrets.**
+<h1 align="center">Unspoken</h1>
+
+<p align="center">
+  <b>Your AI agents get access, not secrets.</b><br>
+  A local vault, MCP server and credential broker that lets agents <i>use</i> secrets without ever <i>seeing</i> them.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-8b5cf6?style=flat-square"></a>
+  <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10-512bd4?style=flat-square&logo=dotnet&logoColor=white">
+  <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-22d3ee?style=flat-square">
+  <img alt="MCP" src="https://img.shields.io/badge/MCP-server%20%2B%20gateway-0b0b14?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.17.0%20preview-f59e0b?style=flat-square">
+  <img alt="Dependencies" src="https://img.shields.io/badge/third--party%20packages-0-10b981?style=flat-square">
+</p>
+
+<p align="center">
+  <a href="#-quick-start">Quick start</a> ·
+  <a href="#-for-agents-mcp-first-shell-as-fallback">For agents</a> ·
+  <a href="#-mcp-gateway-unspoken-in-front-of-your-other-mcp-servers">MCP gateway</a> ·
+  <a href="#-how-it-protects-secrets">Security model</a> ·
+  <a href="#-unspoken-hub-teams-with-single-sign-on-approvals-and-audit">Hub</a> ·
+  <a href="docs/THREAT-MODEL.md">Threat model</a>
+</p>
+
+---
 
 AI agents (Copilot, Claude, Codex, Cursor, Gemini, local LLMs...) see everything that passes through their tools. Command
 output becomes part of the chat, gets sent to the model provider, and lands in logs and history. "Read the key from
@@ -10,24 +37,45 @@ Unspoken is a small, single-file .NET 10 CLI and MCP server for Windows, macOS a
 name**. Unspoken injects the value straight into the one process that needs it, and masks the value in everything that
 process prints. The agent gets the work done. The value never enters the conversation.
 
-```text
-agent ──MCP: unspoken_run {command:"python", env:{OPENAI_API_KEY:"openai"}}──► unspoken
-                                                                                  │ policy check / approval
-                                                                                  │ env var (in memory only)
-                                                                                  ▼
-agent ◄── "…[unspoken:openai]…" ◄── redactor ◄── stdout/stderr ◄── python app.py
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as 🤖 AI agent
+    participant U as 🔐 Unspoken
+    participant P as ⚙️ python app.py
+    A->>U: unspoken_run(command "python", env OPENAI_API_KEY = "openai")
+    Note over U: policy check, approval if the secret is sensitive
+    U->>P: start it with the value in its environment (memory only)
+    P-->>U: stdout and stderr
+    Note over U: redactor masks every vault value, in every encoding
+    U-->>A: "...[unspoken:openai]..."
 ```
 
+## ✨ Highlights
+
+| | |
+|---|---|
+| 🔑 **Secrets by name** | Agents ask for `openai`, never see `sk-...`. Output is masked raw, Base64, hex, URL- and JSON-encoded. |
+| 🌐 **HTTP broker** | Unspoken sends the API request itself, only to hosts the secret is bound to. Nothing the agent runs ever holds the value. |
+| 🧩 **MCP gateway** | Sits in front of your other MCP servers: tokens leave `mcp.json`, every tool call gets policy, approvals, masking and audit. |
+| 👆 **Human proof** | Approving, revealing or loosening anything needs your master password or a physical security key. Agents can do neither. |
+| ⏱️ **Short-lived credentials** | Postgres, SQL Server, Entra, AWS STS and HashiCorp Vault logins minted per use, revoked right after. |
+| 🏢 **Your existing vaults** | Azure Key Vault, HashiCorp Vault / OpenBao, AWS, GCP, 1Password, Bitwarden. Values fetched only when an approved run needs them. |
+| 👥 **Teams** | Share through any synced folder (end-to-end encrypted and signed), or through [Unspoken Hub](#-unspoken-hub-teams-with-single-sign-on-approvals-and-audit) for SSO and four-eyes approvals. |
+| 🛡️ **Hardened mode** | On Linux, the vault and session move into a system service that agents running as you can't read or ptrace. |
+
+> [!WARNING]
 > **Know the limits before you rely on it.** Unspoken protects secrets from the *conversation*: chat logs, model
 > providers, output, files the agent writes. It can't protect them from code running as your OS user. Agents that can
 > run shell commands as you (Claude Code, Codex, Cursor or Copilot agent mode...) are such code: a prompt-injected agent
 > with a shell can read the unlocked session key and decrypt the vault, just like any other program you run. Against those,
 > keep sessions short (`unlock --for 30m`, `lock`), mark important secrets sensitive, prefer the HTTP broker, and for
-> real isolation run the agent in a container, VM or separate OS user that has **only** the MCP connection to Unspoken.
+> real isolation run the agent in a container, VM or separate OS user that has **only** the MCP connection to Unspoken,
+> or use [hardened mode](#%EF%B8%8F-hardened-mode-linux-preview-agents-cant-read-the-vault-or-the-session) on Linux.
 > Each `unlock` replaces the vault's data key, so a key copied during one session can't read anything written after
 > the next. Details: [What it does NOT protect against](#what-it-does-not-protect-against).
 
-## Quick start
+## 🚀 Quick start
 
 ```bash
 unspoken setup              # wizard: master password, unlock time, first secrets, connect your AI tools (MCP)
@@ -46,7 +94,7 @@ unspoken mcp config --agent my-agent          # generic mcpServers JSON for any 
 Supported clients: `vscode` (GitHub Copilot), `claude-code`, `claude-desktop`, `cursor`, `gemini`, `windsurf`, `codex`.
 Existing config files are merged, not overwritten, and backed up to `*.unspoken.bak`.
 
-## For agents: MCP first, shell as fallback
+## 🤖 For agents: MCP first, shell as fallback
 
 | MCP tool | Shell equivalent | What it does |
 |---|---|---|
@@ -59,7 +107,7 @@ Existing config files are merged, not overwritten, and backed up to `*.unspoken.
 Errors carry the exact command the human should run (`unspoken unlock`, `unspoken approve K7Q2X`, `unspoken set name`).
 `unspoken guide >> AGENTS.md` prints the same rules for agents that only have a shell.
 
-## MCP gateway: Unspoken in front of your other MCP servers
+## 🧩 MCP gateway: Unspoken in front of your other MCP servers
 
 Most MCP setups keep tokens in plaintext in `mcp.json`, pass every response from every server straight into the chat,
 and let the agent call any tool. The gateway fixes all three.
@@ -69,10 +117,18 @@ unspoken gateway import .vscode/mcp.json --dry-run    # see what would happen
 unspoken gateway import .vscode/mcp.json              # human proof; moves tokens into the vault
 ```
 
-```text
-before:  VS Code ──► github-mcp (GITHUB_TOKEN=ghp_... in mcp.json)
-after:   VS Code ──► unspoken ──► github-mcp (token injected from the vault at launch)
-                        └─ per-tool policy · approvals · masking · audit on every call
+```mermaid
+flowchart LR
+    subgraph before["❌ Before"]
+        direction LR
+        C1["VS Code"] --> G1["github-mcp<br/>GITHUB_TOKEN=ghp_... in plaintext mcp.json"]
+    end
+    subgraph after["✅ After"]
+        direction LR
+        C2["VS Code"] --> U["🔐 Unspoken gateway<br/>per-tool policy · approvals<br/>masking · audit on every call"]
+        U --> G2["github-mcp<br/>token injected from the vault at launch"]
+    end
+    before ~~~ after
 ```
 
 - **Import:** tokens in `env` (by name, e.g. `*_TOKEN`, `*_API_KEY`, `*PASSWORD*`, or by shape: `ghp_`, `sk-`, `xoxb-`, ...)
@@ -109,7 +165,7 @@ Arguments with `{{secret:...}}` are visible in the process
 list while the server runs; prefer `--env`. If a config file with tokens was ever committed or synced, rotate those
 tokens.
 
-## HTTP APIs: the secret never leaves Unspoken
+## 🌐 HTTP APIs: the secret never leaves Unspoken
 
 With `run`, the program you start receives the secret, and that program can be one the agent just wrote. For HTTP APIs
 there's a stronger option: the agent *describes* the request, and Unspoken sends it.
@@ -135,7 +191,7 @@ unspoken http POST https://api.example.com/login --json '{"user":"ada","password
 | The response is masked (all vault values), cookies are hidden, binary bodies aren't shown, text is capped at 64 KB. | Even an API that echoes your key back can't leak it to the chat. |
 | The same policies, approvals (including the pop-up), and audit (`GET api.x.com/path`, never values) as `run`. | One set of rules for every path. |
 
-## For humans: seeing a secret, safely
+## 👀 For humans: seeing a secret, safely
 
 No command prints a value to the terminal you call it from. Your agent might be reading that terminal. To see a value:
 
@@ -149,7 +205,7 @@ No command prints a value to the terminal you call it from. Your agent might be 
 Why ask for **human proof** and not just "the vault is unlocked"? Agents can use an unlocked vault, but they can't
 type your master password or physically touch your security key.
 
-## Human proof: master password or physical security key
+## 👆 Human proof: master password or physical security key
 
 Everything that loosens security asks you to prove you're human: approving, viewing, replacing or deleting secrets,
 and changing policies. Pick the method in the wizard, or later:
@@ -180,7 +236,7 @@ flag. The credential lives on the key, so only that key can answer. The master p
 The key proves you're present while the vault is unlocked. Unlocking itself always needs the master password, because
 the password is what decrypts the vault.
 
-## Agent policies and approvals
+## ✅ Agent policies and approvals
 
 Everything that **loosens** security needs **human proof** (master password or physical security key), so a prompt-injected agent can't grant itself access.
 Tightening is always cheap.
@@ -195,14 +251,7 @@ unspoken policy list
 
 When an agent needs a sensitive secret, an **approval window pops up** (on by default):
 
-```text
-┌ Unspoken - an AI agent is asking for a secret ─────────────────────────────────────┐
-│  Agent:    copilot                                                     │
-│  Secrets:  prod-db                                                     │
-│  Command:  psql -c "select count(*) from orders"                       │
-│  [A] approve exactly this for 15m  [E] every use  [D] deny  [Esc] later │
-└────────────────────────────────────────────────────────────────────┘
-```
+<p align="center"><img src="docs/assets/approval-window.svg" width="680" alt="The approval window: agent copilot asks for prod-db to run psql; keys A approve, E every use, D deny, Esc later"></p>
 
 **Approvals cover the exact command** you saw: same program, arguments and folder.
 For `http`: same method, URL, headers and body. If the agent changes anything (`select` becomes `drop table`), it needs
@@ -216,11 +265,18 @@ doesn't have to stop and ask you. The window is a separate console, so the agent
 Without a desktop session (SSH, CI), or with `config set approval-popup off`, the agent gets an error telling it what
 to ask you:
 
-```text
-agent:  → "Human approval required for: prod-db. Ask the user to run 'unspoken approve K7Q2X' …"   (exit 5)
-you:    unspoken requests                 # K7Q2X  agent=copilot  secrets=prod-db  cmd=psql
-        unspoken approve K7Q2X --for 15m  # human proof + confirm
-agent:  retries → works for 15 minutes, for that agent, those secrets and that exact command only
+```mermaid
+sequenceDiagram
+    participant A as 🤖 Agent (copilot)
+    participant U as 🔐 Unspoken
+    participant H as 🧑 You
+    A->>U: run psql with prod-db
+    U-->>A: exit 5, "Human approval required for prod-db. Ask the user to run 'unspoken approve K7Q2X'"
+    H->>U: unspoken requests
+    U-->>H: K7Q2X  agent=copilot  secrets=prod-db  cmd=psql
+    H->>U: unspoken approve K7Q2X --for 15m (human proof + confirm)
+    A->>U: retry
+    U-->>A: works for 15 minutes, for that agent, those secrets and that exact command only
 ```
 
 **Verified agent names.** Agent names are self-declared, so a script could call itself `copilot`. Require proof:
@@ -240,7 +296,7 @@ in the vault (`audit.pub` holds only the public half): writing works while locke
 `audit --verify` checks the hash chain without unlocking. If something replaces `audit.pub`, the next `unlock` notices,
 restores it and warns.
 
-## Settings
+## ⚙️ Settings
 
 ```bash
 unspoken config                              # everything, plus available human-proof methods
@@ -253,7 +309,7 @@ unspoken config set human-proof fido2
 
 Plain settings live in `config.json`. The human-proof method and its key live in the encrypted vault.
 
-## Use the vaults you already have
+## 🏦 Use the vaults you already have
 
 Your secrets can stay in your company's vault. Unspoken links to them and fetches a value **only when an approved run
 needs it**. Policies, approvals, masking and audit work exactly as for local secrets.
@@ -307,7 +363,7 @@ reference, encrypted.
 Agent names come from `--agent` in the MCP config (set by `mcp install`), `UNSPOKEN_AGENT` for shell use, or the MCP
 client's name. Unknown agents get the `default` policy.
 
-## Teams and multiple computers: a shared folder, no server
+## 👥 Teams and multiple computers: a shared folder, no server
 
 A team vault is a folder on any shared storage (OneDrive/SharePoint, an SMB share, Dropbox, a git repo). One file per
 secret, so syncing rarely conflicts. Everything in it is encrypted and signed; the folder never shows secret names or values.
@@ -340,7 +396,7 @@ unspoken link --all acme                       # agents use team secrets through
   ones Unspoken generated). Also take away their access to the folder itself.
 - Admitting members and sharing or replacing team secrets need human proof. Removing members doesn't (tightening).
 
-**Approvals, single sign-on and central audit** for teams are part of [Unspoken Hub](#unspoken-hub-teams-with-single-sign-on-approvals-and-audit),
+**Approvals, single sign-on and central audit** for teams are part of [Unspoken Hub](#-unspoken-hub-teams-with-single-sign-on-approvals-and-audit),
 the paid tier. A shared-folder team shares secrets; it can't require team approvals.
 
 **Limits:** anyone with write access to the folder can delete or corrupt files (Unspoken detects it, but can't prevent
@@ -348,7 +404,7 @@ it). Deleting through Unspoken (`team rm`) leaves a signed record of who deleted
 at a time: if two changes collide, the sync tool keeps one; `unspoken team repair <team>` (human proof) then accepts the
 folder's verified log, moves the conflicted copy aside, and tells you which of your changes to redo.
 
-## Unspoken Hub: teams with single sign-on, approvals and audit
+## 🏢 Unspoken Hub: teams with single sign-on, approvals and audit
 
 The Hub is Unspoken's **paid tier**: a subscription service we host (SaaS, in preparation), or a self-hosted server under
 an Enterprise licence. It stores exactly the files a shared folder would, and they are already encrypted and signed on
@@ -392,7 +448,7 @@ Your device fetches it when you sign in, on every `unlock`, and with `unspoken h
 policies. It can only add restrictions: a Hub can't use it to give agents more access. `unspoken policy list` shows the
 combined result.
 
-## Short-lived credentials: minted per use, revoked right after
+## ⏱️ Short-lived credentials: minted per use, revoked right after
 
 A *dynamic secret* has no stored value. Each approved use mints a fresh credential and Unspoken revokes it as soon as the
 command or request finishes. If a value leaks anyway, it's already dead.
@@ -420,7 +476,10 @@ leases are revoked on the next use. `unspoken leases` shows them; `--sweep` revo
 drops roles and logins it created (`unspoken_` + 10 random characters). Admin passwords reach `psql` / `sqlcmd` only
 through their environment; generated passwords only through stdin.
 
-## All commands
+## 📖 All commands
+
+<details>
+<summary>Show the full command list and exit codes</summary>
 
 ```text
 setup | unlock [--for 8h] | lock | status [--json] | passwd
@@ -441,7 +500,9 @@ mcp [--agent name] | mcp install <client> [--scope user|workspace] [--agent name
 Exit codes: `0` ok, `1` error, `2` usage / needs a human, `3` locked or no vault, `4` not found,
 `5` approval required, `6` denied by policy. `run` returns the child's exit code.
 
-## Hardened mode (Linux preview): agents can't read the vault or the session
+</details>
+
+## 🛡️ Hardened mode (Linux preview): agents can't read the vault or the session
 
 In the default (portable) mode, the vault and the unlocked session belong to your OS user, so anything running as you,
 including a prompt-injected agent with a shell, can read the session key. Hardened mode moves both into a system
@@ -452,6 +513,22 @@ sudo unspoken service install      # service account 'unspoken', systemd unit, m
 unspoken unlock                    # as you, same commands as before
 unspoken mcp install <client>      # again, so AI tools start the root-owned client
 unspoken config set human-proof fido2   # recommended, see below
+```
+
+```mermaid
+flowchart TB
+    subgraph user["👤 Your OS user"]
+        direction LR
+        Agent["🤖 AI agent / shell"] --> Client["unspoken client<br/>root-owned · non-dumpable"]
+        Child["⚙️ programs started by run<br/>as you, output masked"]
+    end
+    subgraph svc["🔐 Service account 'unspoken'"]
+        direction LR
+        Service["unspoken service"] --> Vault[("vault + unlocked session<br/>/var/lib/unspoken/users/#lt;uid#gt;")]
+    end
+    Client -->|"unix socket: the kernel reports the caller's uid (SO_PEERCRED)"| Service
+    Service -.->|starts| Child
+    Agent -.-x|"can't read, can't ptrace"| Vault
 ```
 
 - Every `unspoken` command becomes a thin client. It connects to `/run/unspoken/unspoken.sock`, and the kernel tells the
@@ -479,7 +556,7 @@ Limits (MVP): Linux with systemd only. Shared-folder teams are off (Hub teams wo
 fails closed. `run` without `--tty` gets piped stdin. A password typed on a desktop shared with agents can still be
 keylogged, and a program could pose as the `unspoken` prompt: a FIDO2 key touch can't be replayed.
 
-## How it protects secrets
+## 🔒 How it protects secrets
 
 | Leak path | Protection |
 |---|---|
@@ -522,7 +599,10 @@ Full threat model, per attacker: [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
 - **A removed team member's memory.** They keep every team value they could read before removal; rotate those.
 - **Memory forensics.** .NET strings can't be reliably wiped. Key material in byte arrays is zeroed after use.
 
-## Files
+## 📁 Files
+
+<details>
+<summary>Where Unspoken keeps its files, and macOS notes</summary>
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
@@ -541,7 +621,9 @@ Set `UNSPOKEN_HOME` to use another vault folder. `mcp install` passes it on to t
   for the `security` tool.
 - Over SSH (no desktop session), approvals and `peek` fall back to the terminal flow (`unspoken approve <id>`, `--copy`).
 
-## Build
+</details>
+
+## 🔨 Build
 
 ```bash
 dotnet test Unspoken.slnx                     # set UNSPOKEN_TEST_CLIPBOARD=1 to include the real-clipboard test
@@ -551,7 +633,7 @@ dotnet publish src/Unspoken.Cli -c Release -r osx-x64   --self-contained -p:Publ
 dotnet publish src/Unspoken.Cli -c Release -r linux-x64 --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true   # ~18 MB
 ```
 
-## Releases
+## 📦 Releases
 
 `./build/release.ps1` builds trimmed single-file binaries for Windows, Linux and macOS (x64 + arm64), archives them,
 and writes `SHA256SUMS.txt`, a CycloneDX SBOM (`sbom.cdx.json`) and winget / Homebrew manifests into `dist/`
@@ -562,7 +644,7 @@ creates a **draft** release.
 Verify a download: `sha256sum -c SHA256SUMS.txt --ignore-missing` (Linux/macOS) or compare
 `(Get-FileHash <file>).Hash` with the list (Windows).
 
-## Editions
+## 💼 Editions
 
 | | **Unspoken CLI** (free, Apache-2.0) | **Unspoken Hub** (subscription) |
 |---|---|---|
@@ -571,18 +653,18 @@ Verify a download: `sha256sum -c SHA256SUMS.txt --ignore-missing` (Linux/macOS) 
 | Price | Free | Starter free (3 people); Team €9 and Business €18 per active person per month (€7 / €15 billed yearly); Enterprise custom. AI agents, CI and servers are free. 30-day trial, no card. |
 | How | Download and run | Hosted SaaS (in preparation) or self-hosted Enterprise licence |
 
-## Security
+## 🚨 Security
 
 Report vulnerabilities privately; see [SECURITY.md](SECURITY.md). Threat model: [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
 
-## License
+## 📄 License
 
 Open core. Everything in this repository (`unspoken`, `src/Unspoken.Core`, `src/Unspoken.Sources`, `src/Unspoken.Cli`,
 tests) is licensed under the [Apache License 2.0](LICENSE), including the client side of the Hub protocol
 (`HubClient`). The Unspoken Hub server is a separate proprietary product, offered as a subscription service or under a
 commercial licence; its source is not public. Copyright 2026 Nikolay Dimchev.
 
-## Status and roadmap
+## 🧭 Status and roadmap
 
 **0.17.0 preview.** Not independently audited. Windows and Linux are tested (Linux on Arch and Debian, including
 hardened mode, which is a **Linux preview**). **macOS builds cleanly but has not been run yet**; its platform logic

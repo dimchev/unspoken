@@ -2,8 +2,7 @@ site_name: Unspoken
 site_description: Your AI agents get access, not secrets.
 site_author: Nikolay Dimchev
 copyright: Copyright 2026 Nikolay Dimchev
-# TODO: set repo_url / site_url once the GitHub repository exists.
-# repo_url: https://github.com/OWNER/REPO
+repo_url: https://github.com/dimchev/unspoken
 docs_dir: docs
 theme:
   name: material
@@ -15,7 +14,11 @@ markdown_extensions:
   - tables
   - toc:
       permalink: true
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
 nav:
   - Home: index.md
   - Threat model: THREAT-MODEL.md

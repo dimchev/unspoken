@@ -181,31 +181,53 @@ internal static class HttpCommands
         return response.Status < 400 ? 0 : (int)ExitCode.Error;
     }
 
-    /// <summary>Binding a new host is loosening: human proof required.</summary>
+    /// <summary>Binding a new host (or allowing the URL/body) is loosening: human proof required.</summary>
     public static int AllowHost(Context ctx, string[] rest)
     {
-        var a = ParsedArgs.Parse(rest, [], []);
+        var a = ParsedArgs.Parse(rest, [], ["--in-body"]);
         if (a.Positionals.Count != 2)
         {
-            throw new UnspokenException("Usage: unspoken allow-host <secret> <host>   e.g. unspoken allow-host stripe-key api.stripe.com", ExitCode.Usage);
+            throw new UnspokenException(
+                "Usage: unspoken allow-host <secret> <host> [--in-body]   e.g. unspoken allow-host stripe-key api.stripe.com", ExitCode.Usage);
         }
 
         var (name, host) = (a.Positionals[0], HostPattern.Normalize(a.Positionals[1]));
-        using var vault = HumanGate.Open(ctx, $"Allowing '{name}' to be sent to {host}", writable: true);
+        var inBody = a.Has("--in-body");
+        using var vault = HumanGate.Open(ctx,
+            $"Allowing '{name}' to be sent to {host}{(inBody ? " (also in URLs and request bodies)" : "")}", writable: true);
         vault.AllowHost(name, host);
+        if (inBody)
+        {
+            vault.SetAllowInBody(name, true);
+        }
+
         vault.Save();
-        ctx.Audit.Record("allow-host", ok: true, secret: name, detail: host);
+        ctx.Audit.Record("allow-host", ok: true, secret: name, detail: host + (inBody ? " in-body" : ""));
         Terminal.Info($"'{name}' may now be sent to {host} (by unspoken http, and by commands run with it through the sandbox proxy). Hosts: {string.Join(", ", vault.AllowedHostsOf(name))}");
+        Terminal.Info(vault.AllowsInBody(name)
+            ? $"'{name}' may also go in URLs and request bodies. Only do this for APIs that need it: an agent could post it somewhere " +
+              $"public on those hosts. Undo: unspoken deny-host {name} --in-body"
+            : "It's sent in headers only (--auth / -H). For an API that needs it in the query or body, add --in-body.");
         return 0;
     }
 
-    /// <summary>Removing a host binding is tightening: an unlocked vault is enough.</summary>
+    /// <summary>Removing a host binding (or the URL/body opt-in) is tightening: an unlocked vault is enough.</summary>
     public static int DenyHost(Context ctx, string[] rest)
     {
-        var a = ParsedArgs.Parse(rest, [], []);
+        var a = ParsedArgs.Parse(rest, [], ["--in-body"]);
+        if (a.Has("--in-body") && a.Positionals.Count == 1)
+        {
+            using var v = ctx.OpenVault(writable: true);
+            v.SetAllowInBody(a.Positionals[0], false);
+            v.Save();
+            ctx.Audit.Record("deny-host", ok: true, secret: a.Positionals[0], detail: "in-body");
+            Terminal.Info($"'{a.Positionals[0]}' is sent in headers only again.");
+            return 0;
+        }
+
         if (a.Positionals.Count != 2)
         {
-            throw new UnspokenException("Usage: unspoken deny-host <secret> <host>", ExitCode.Usage);
+            throw new UnspokenException("Usage: unspoken deny-host <secret> <host>   or   unspoken deny-host <secret> --in-body", ExitCode.Usage);
         }
 
         using var vault = ctx.OpenVault(writable: true);
@@ -227,6 +249,7 @@ internal static class HttpCommands
           --data <text> | --data-stdin | --json '<json>'   Body; {{secret:NAME}} placeholders are filled in
           --timeout 60s   --include (print response headers)
         Each secret must be bound to the destination host: unspoken allow-host <secret> <host>
+        Secrets go in headers only (-H / --auth) unless the human added --in-body to allow-host
         Example: unspoken http GET https://api.github.com/user --auth bearer:github-token
         """;
 }

@@ -2,6 +2,21 @@
 
 All notable changes. Versions are previews; nothing has been published yet.
 
+## 0.16.0 (unreleased) - security review fixes
+
+- **New data key on every unlock:** `unlock` and `passwd` re-encrypt the vault under a fresh random key. A session key
+  copied out of an earlier session (session file, memory) can no longer decrypt the vault after the next unlock.
+- **HTTP broker: secrets go in headers by default.** Placeholders in the URL (path, query) or body need the secret's
+  opt-in, `allow-host NAME HOST --in-body` (human proof); undo with `deny-host NAME --in-body`. Stops "post the token
+  into a public gist/issue/channel on the allowed host". **Breaking:** existing body/query uses need the opt-in.
+- HTTP approvals are bound to method, URL, headers and body (were: method and URL), and the prompt shows them.
+- Approval prompts show the full command and its folder (was: cut at 300 characters, folder not shown). Commands over
+  4,000 characters can't be approved, only denied. Bidi control characters are neutralised as well.
+- Redaction also masks Base64/Base64url at any byte offset (e.g. inside `Basic base64(user:token)`), hex, and
+  JSON-escaped forms.
+- `policy set` / `policy list` warn that agent names without `--attest` are self-declared.
+- README and threat model state plainly that a prompt-injected agent with shell access counts as same-user code (A3).
+
 ## 0.15.0 (unreleased) - launch readiness (M10)
 
 - Business model (open core): the CLI stays free (Apache-2.0); the Hub is the paid tier (hosted SaaS subscription, or a

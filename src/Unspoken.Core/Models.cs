@@ -218,6 +218,9 @@ internal sealed class SecretEntry
     /// <summary>Hosts this secret may be sent to by the HTTP broker ("api.example.com", "*.example.com", "host:8443").</summary>
     public List<string> AllowedHosts { get; set; } = [];
 
+    /// <summary>The HTTP broker may put this secret in the URL or body, not only in headers (human opt-in).</summary>
+    public bool AllowInBody { get; set; }
+
     /// <summary>For dynamic secrets: how to mint a value per use. Value is then empty.</summary>
     public DynamicConfig? Dynamic { get; set; }
 }
@@ -408,15 +411,43 @@ public static class ApprovalScope
     public static string ForRun(string program, IEnumerable<string> args, string cwd) =>
         Hash("run", [program, .. args, Path.GetFullPath(cwd)]);
 
-    public static string ForHttp(string method, string urlTemplate) => Hash("http", [method.ToUpperInvariant(), urlTemplate]);
+    /// <summary>
+    /// Binds an HTTP approval to the method, URL template and, when given, the header and body templates
+    /// (placeholders unresolved), so an approved request can't be replayed with a different body.
+    /// </summary>
+    public static string ForHttp(string method, string urlTemplate, string? content = null) =>
+        content is null
+            ? Hash("http", [method.ToUpperInvariant(), urlTemplate])
+            : Hash("http", [method.ToUpperInvariant(), urlTemplate, content]);
 
-    /// <summary>"psql -c 'select 1'" style text for the approval prompt (arguments are never secret: values travel in env).</summary>
-    public static string Display(string program, IEnumerable<string> args)
+    /// <summary>The longest command text shown for approval. Anything longer can't be approved: nobody can review it.</summary>
+    public const int MaxDisplay = 4000;
+
+    /// <summary>Ends a command text that was cut at <see cref="MaxDisplay"/>.</summary>
+    public const string TooLongMarker = " \u2026[too long to show in full]";
+
+    /// <summary>"psql -c 'select 1'  (in /work)" style text for the approval prompt (arguments are never secret: values travel in env).</summary>
+    public static string Display(string program, IEnumerable<string> args, string? cwd = null)
     {
         var text = string.Join(' ', new[] { program }.Concat(args).Select(a => a.Length == 0 || a.Any(char.IsWhiteSpace) ? $"\"{a}\"" : a));
-        text = new string(text.Select(c => char.IsControl(c) ? ' ' : c).ToArray());
-        return text.Length > 300 ? text[..300] + "..." : text;
+        if (cwd is not null)
+        {
+            text += $"   (in {Path.GetFullPath(cwd)})";
+        }
+
+        return Clean(text);
     }
+
+    /// <summary>Control characters (escape sequences, line breaks) become spaces; long text is cut and marked unreviewable.</summary>
+    public static string Clean(string text)
+    {
+        text = new string(text.Select(c => char.IsControl(c) || c is '\u200b' or '\u200e' or '\u200f' or '\u202e' or '\u2066' or '\u2067' or '\u2068' or '\u2069' ? ' ' : c).ToArray());
+        return text.Length > MaxDisplay ? text[..MaxDisplay] + TooLongMarker : text;
+    }
+
+    /// <summary>True when the human can't see the whole command, so it must not be approved.</summary>
+    public static bool IsTooLongToReview(string? display) =>
+        display is not null && display.EndsWith(TooLongMarker, StringComparison.Ordinal);
 
     private static string Hash(string kind, IEnumerable<string> parts)
     {

@@ -523,7 +523,7 @@ internal sealed class McpServer(SecretBroker broker, string? agentFromConfig, Te
           {
             "name": "unspoken_http",
             "title": "Call an HTTP API with secrets",
-            "description": "PREFERRED for HTTP APIs. Unspoken makes the request itself and fills in secrets, so no program you control ever holds them. Put {{secret:NAME}} placeholders in headers, query or body, or use 'auth'. Each secret only works with the hosts it is bound to (see allowedHosts in unspoken_list). Only https (http only to localhost). Redirects are not followed. The response comes back with secret values masked as [unspoken:NAME].",
+            "description": "PREFERRED for HTTP APIs. Unspoken makes the request itself and fills in secrets, so no program you control ever holds them. Use 'auth' or {{secret:NAME}} placeholders in headers. Placeholders in the URL or body only work for secrets the user allowed there (allow-host --in-body). Each secret only works with the hosts it is bound to (see allowedHosts in unspoken_list). Only https (http only to localhost). Redirects are not followed. The response comes back with secret values masked as [unspoken:NAME].",
             "inputSchema": {
               "type": "object",
               "properties": {

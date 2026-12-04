@@ -96,25 +96,70 @@ public sealed class SecretVault : IDisposable
         }
     }
 
-    /// <summary>Re-wraps the data key under a new master password. Secrets are not re-encrypted.</summary>
-    public static void ChangePassword(UnspokenPaths paths, ReadOnlySpan<char> currentPassword, ReadOnlySpan<char> newPassword)
+    /// <summary>
+    /// Verifies the master password, then replaces the data key: the payload is re-encrypted under a fresh random key,
+    /// which is wrapped under the password again. Returns the new key (caller owns and must zero it).
+    /// Called on every unlock, so a data key copied out of an earlier session (session file, process memory) can't
+    /// decrypt anything written after the next unlock.
+    /// </summary>
+    public static byte[] UnwrapAndRotateKey(UnspokenPaths paths, ReadOnlySpan<char> password) =>
+        RotateKey(paths, password, newPassword: null);
+
+    /// <summary>Changes the master password and replaces the data key (an old copied key stops working).</summary>
+    public static void ChangePassword(UnspokenPaths paths, ReadOnlySpan<char> currentPassword, ReadOnlySpan<char> newPassword) =>
+        CryptographicOperations.ZeroMemory(RotateKey(paths, currentPassword, newPassword.ToArray()));
+
+    private static byte[] RotateKey(UnspokenPaths paths, ReadOnlySpan<char> password, char[]? newPassword)
     {
         using var writeLock = SecureFile.AcquireLock(paths.VaultLockFile, LockTimeout);
-        var dek = UnwrapKey(paths, currentPassword);
+        var oldDek = UnwrapKey(paths, password);
         var file = ReadFile(paths);
-        var salt = RandomNumberGenerator.GetBytes(VaultCrypto.SaltSize);
-        var kek = VaultCrypto.DeriveKek(newPassword, salt, VaultCrypto.DefaultIterations);
+        byte[]? plaintext = null;
+        byte[]? kek = null;
+        var newDek = RandomNumberGenerator.GetBytes(VaultCrypto.KeySize);
         try
         {
+            try
+            {
+                plaintext = VaultCrypto.Open(oldDek, file.Payload.ToSealed(), PayloadAad);
+            }
+            catch (CryptographicException)
+            {
+                throw new UnspokenException("The vault file was modified (payload doesn't match its key).");
+            }
+
+            var salt = RandomNumberGenerator.GetBytes(VaultCrypto.SaltSize);
+            var iterations = Math.Max(file.Iterations, VaultCrypto.DefaultIterations); // upgrade weak settings, keep stronger ones
+            kek = VaultCrypto.DeriveKek(newPassword ?? password, salt, iterations);
             file.Salt = salt;
-            file.Iterations = VaultCrypto.DefaultIterations;
-            file.WrappedKey = SealedModel.From(VaultCrypto.Seal(kek, dek, KeyAad));
+            file.Iterations = iterations;
+            file.WrappedKey = SealedModel.From(VaultCrypto.Seal(kek, newDek, KeyAad));
+            file.Payload = SealedModel.From(VaultCrypto.Seal(newDek, plaintext, PayloadAad));
             SecureFile.WriteAllBytesAtomic(paths.VaultFile, JsonSerializer.SerializeToUtf8Bytes(file, UnspokenCompactJson.Default.VaultFileModel));
+            return newDek;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(newDek);
+            throw;
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(kek);
-            CryptographicOperations.ZeroMemory(dek);
+            CryptographicOperations.ZeroMemory(oldDek);
+            if (plaintext is not null)
+            {
+                CryptographicOperations.ZeroMemory(plaintext);
+            }
+
+            if (kek is not null)
+            {
+                CryptographicOperations.ZeroMemory(kek);
+            }
+
+            if (newPassword is not null)
+            {
+                Array.Clear(newPassword);
+            }
         }
     }
 
@@ -769,6 +814,11 @@ public sealed class SecretVault : IDisposable
         var pattern = HostPattern.Normalize(hostPattern);
         return Entry(name).AllowedHosts.RemoveAll(h => Same(h, pattern)) > 0;
     }
+
+    /// <summary>Lets the HTTP broker put the secret in URLs and bodies (loosening: callers must require human proof).</summary>
+    public void SetAllowInBody(string name, bool allow) => Entry(name).AllowInBody = allow;
+
+    public bool AllowsInBody(string name) => _payload.Secrets.TryGetValue(name, out var e) && e.AllowInBody;
 
     public IReadOnlyList<string> AllowedHostsOf(string name) => Entry(name).AllowedHosts;
 

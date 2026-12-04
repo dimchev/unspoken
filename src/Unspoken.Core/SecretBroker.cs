@@ -183,6 +183,18 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
         {
             return SecretVault.Open(Paths, dek, writable);
         }
+        catch (UnspokenException ex) when (ex.Code == ExitCode.Locked && Session.TryLoad(out _) is { } fresh)
+        {
+            // 'unlock' rotates the data key: it may have replaced the session between our two reads. Retry once.
+            try
+            {
+                return SecretVault.Open(Paths, fresh, writable);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(fresh);
+            }
+        }
         finally
         {
             CryptographicOperations.ZeroMemory(dek);
@@ -249,7 +261,8 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
 
         var scoped = args is { Count: > 0 } && CommandScoped();
         var prepared = PrepareSecrets(agent, resolved.Values.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), "run",
-            args is { Count: > 0 } ? ApprovalScope.Display(args[0], args.Skip(1)) : command, $"cmd={command}",
+            args is { Count: > 0 } ? ApprovalScope.Display(args[0], args.Skip(1), cwd ?? Environment.CurrentDirectory) : ApprovalScope.Clean(command),
+            $"cmd={command}",
             scope: scoped ? ApprovalScope.ForRun(args![0], args.Skip(1), cwd ?? Environment.CurrentDirectory) : null);
         var env = resolved.ToDictionary(kv => kv.Key, kv => prepared.Environment[kv.Value], StringComparer.Ordinal);
         foreach (var (key, value) in prepared.ExtraEnv ?? new Dictionary<string, string>())
@@ -592,10 +605,15 @@ public sealed class SecretBroker(UnspokenPaths paths, SessionStore session, Audi
         var destination = HttpBroker.ParseDestination(request.Url);
         var secrets = HttpBroker.ReferencedSecrets(request);
         var label = $"{request.Method.ToUpperInvariant()} {destination.Host}";
-        var prepared = PrepareSecrets(agent, secrets, "http", $"{request.Method.ToUpperInvariant()} {request.Url}",
+        var inContent = HttpBroker.ContentSecrets(request);
+        var prepared = PrepareSecrets(agent, secrets, "http", ApprovalScope.Clean(HttpBroker.Describe(request)),
             $"{label}{HttpBroker.TemplatePath(request.Url)}",
-            vault => HttpBroker.CheckBindings(destination, secrets.Select(s => (s, vault.AllowedHostsOf(s)))),
-            CommandScoped() ? ApprovalScope.ForHttp(request.Method, request.Url) : null);
+            vault =>
+            {
+                HttpBroker.CheckBindings(destination, secrets.Select(s => (s, vault.AllowedHostsOf(s))));
+                HttpBroker.CheckPlacement(inContent, vault.AllowsInBody);
+            },
+            CommandScoped() ? ApprovalScope.ForHttp(request.Method, request.Url, HttpBroker.ContentTemplate(request)) : null);
         return (HttpBroker.Build(request, prepared.Environment), prepared);
     }
 

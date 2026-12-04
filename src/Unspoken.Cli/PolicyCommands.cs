@@ -98,7 +98,12 @@ internal static class PolicyCommands
         var request = vault.FindRequest(id)
                       ?? throw new UnspokenException($"No pending request '{id}' (requests expire after 1 hour).", ExitCode.NotFound);
 
-        Terminal.Info($"Agent '{request.Agent}' wants to use: {string.Join(", ", request.Secrets)}  (command: {request.Command ?? "-"})");
+        Terminal.Info($"Agent '{request.Agent}' wants to use: {string.Join(", ", request.Secrets)}  (command: {ApprovalScope.Clean(request.Command ?? "-")})");
+        if (ApprovalScope.IsTooLongToReview(request.Command))
+        {
+            throw new UnspokenException(TooLongToApprove, ExitCode.Denied);
+        }
+
         var anyCommand = a.Has("--any-command") || request.Scope is null;
         var what = anyCommand ? "any use of these secrets" : "exactly this command";
         if (!Terminal.Confirm($"Allow {what} for {Duration.Format(duration)}?", defaultYes: false))
@@ -114,6 +119,10 @@ internal static class PolicyCommands
         Terminal.Info($"Approved {what} for {Duration.Format(duration)}. Tell your agent to retry.");
         return 0;
     }
+
+    internal const string TooLongToApprove =
+        "This command is too long to show in full, so it can't be approved (you'd be approving text you can't see). Deny it and " +
+        "ask the agent to put the work in a script file and run that instead.";
 
     public static int Deny(Context ctx, string[] rest)
     {
@@ -160,6 +169,10 @@ internal static class PolicyCommands
             {
                 Console.WriteLine($"  attest:  must run under {string.Join(" / ", attest.Executables)}" +
                                   (attest.Publisher is null ? "" : $", signed by {attest.Publisher} (Windows)"));
+            }
+            else if (!string.Equals(name, AgentName.Default, StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine("  attest:  none - self-declared name, any agent can claim it");
             }
         }
 
@@ -246,6 +259,13 @@ internal static class PolicyCommands
             $"agent={agent} allow={string.Join("|", policy.Allow)} deny={string.Join("|", policy.Deny)} approve={string.Join("|", policy.Approve)} create={policy.CanCreate} " +
             $"tool-allow={string.Join("|", policy.ToolAllow)} tool-deny={string.Join("|", policy.ToolDeny)} tool-approve={string.Join("|", policy.ToolApprove)}"));
         Terminal.Info($"Policy for '{agent}' saved.");
+        if (policy.Attest is null && !string.Equals(agent, AgentName.Default, StringComparison.OrdinalIgnoreCase))
+        {
+            Terminal.Warn($"'{agent}' is a self-declared name: any agent can claim it (UNSPOKEN_AGENT, --agent, MCP client name) and get " +
+                          $"this policy and its approvals. Keep 'default' at least as strict, or bind the name to a program: " +
+                          $"unspoken policy set {agent} --attest vscode   (or --attest-exe <program>).");
+        }
+
         return 0;
     }
 

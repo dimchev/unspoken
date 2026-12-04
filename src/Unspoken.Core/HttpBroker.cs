@@ -107,6 +107,96 @@ public static partial class HttpBroker
         return names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
+    /// <summary>
+    /// Secrets placed where an API may store or publish them: the URL (path, query) and the body. A token bound to
+    /// api.github.com could otherwise be posted into a public gist or issue on that very host. Headers and --auth are
+    /// always fine; these places need the secret's explicit opt-in ('allow-host NAME HOST --in-body').
+    /// </summary>
+    public static IReadOnlyList<string> ContentSecrets(BrokeredRequest request)
+    {
+        var names = new List<string>();
+        void Scan(string? text)
+        {
+            if (text is not null)
+            {
+                foreach (Match m in PlaceholderRegex().Matches(text))
+                {
+                    names.Add(m.Groups[1].Value);
+                }
+            }
+        }
+
+        Scan(request.Url);
+        Scan(request.Body);
+        ScanJson(request.Json, Scan);
+        return names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public static void CheckPlacement(IEnumerable<string> contentSecrets, Func<string, bool> allowsInBody)
+    {
+        foreach (var name in contentSecrets)
+        {
+            if (!allowsInBody(name))
+            {
+                throw new UnspokenException(
+                    $"'{name}' may only be sent in headers (e.g. --auth bearer:{name}), not in the URL or body: an API could store or " +
+                    $"publish it there. If this API really needs it in the body or query, ask the user to run " +
+                    $"'unspoken allow-host {name} <host> --in-body' in their own terminal.",
+                    ExitCode.Denied);
+            }
+        }
+    }
+
+    /// <summary>Header and body templates (placeholders unresolved), for binding an approval to the whole request.</summary>
+    public static string ContentTemplate(BrokeredRequest request)
+    {
+        var sb = new StringBuilder();
+        foreach (var (name, value) in request.Headers.OrderBy(h => h.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            sb.Append(name.ToLowerInvariant()).Append(':').Append(value).Append('\n');
+        }
+
+        if (request.Auth is { } auth)
+        {
+            sb.Append("auth:").Append(auth.Type.ToLowerInvariant()).Append(':').Append(auth.Username).Append(':').Append(auth.Header)
+                .Append(':').Append(auth.Secret).Append('\n');
+        }
+
+        sb.Append('\n').Append(request.Body);
+        if (request.Json is not null)
+        {
+            sb.Append(Serialize(request.Json));
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>What the human sees in the approval prompt: method, URL, headers and body (placeholders, never values).</summary>
+    public static string Describe(BrokeredRequest request)
+    {
+        var sb = new StringBuilder($"{request.Method.ToUpperInvariant()} {request.Url}");
+        foreach (var (name, value) in request.Headers)
+        {
+            sb.Append($"  -H \"{name}: {value}\"");
+        }
+
+        if (request.Auth is { } auth)
+        {
+            sb.Append($"  --auth {auth.Type.ToLowerInvariant()}:{auth.Secret}");
+        }
+
+        if (request.Json is not null)
+        {
+            sb.Append($"  --json {Serialize(request.Json)}");
+        }
+        else if (request.Body is not null)
+        {
+            sb.Append($"  --data {request.Body}");
+        }
+
+        return sb.ToString();
+    }
+
     /// <summary>Validates the destination of a URL template (https only, plain http only to loopback; literal authority).</summary>
     public static Uri ParseDestination(string urlTemplate)
     {
@@ -123,7 +213,7 @@ public static partial class HttpBroker
             || authority.Contains('@', StringComparison.Ordinal))
         {
             throw new UnspokenException(
-                "Secrets (and user:password@) are not allowed in the URL's scheme, host or port. Put them in headers, query or body.",
+                "Secrets (and user:password@) are not allowed in the URL's scheme, host or port. Put them in headers (or use --auth).",
                 ExitCode.Usage);
         }
 

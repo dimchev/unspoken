@@ -7,7 +7,7 @@ Unspoken exists to keep secrets away from AI agents, so security reports get top
 **Do not open a public issue.** Report privately via either:
 
 - GitHub: **Security → Report a vulnerability** on this repository (private advisory), or
-- e-mail: `SECURITY-CONTACT-TBD` <!-- TODO: set a real address before publishing -->
+- e-mail: `nikolay.dimchev@gmail.com`
 
 Please include the version (`unspoken version`), OS, what you did, what happened, and what you expected. A proof of
 concept helps, but use dummy secrets only.

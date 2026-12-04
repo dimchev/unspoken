@@ -18,6 +18,15 @@ agent ──MCP: unspoken_run {command:"python", env:{OPENAI_API_KEY:"openai"}}�
 agent ◄── "…[unspoken:openai]…" ◄── redactor ◄── stdout/stderr ◄── python app.py
 ```
 
+> **Know the limits before you rely on it.** Unspoken protects secrets from the *conversation*: chat logs, model
+> providers, output, files the agent writes. It can't protect them from code running as your OS user. Agents that can
+> run shell commands as you (Claude Code, Codex, Cursor or Copilot agent mode...) are such code: a prompt-injected agent
+> with a shell can read the unlocked session key and decrypt the vault, just like any other program you run. Against those,
+> keep sessions short (`unlock --for 30m`, `lock`), mark important secrets sensitive, prefer the HTTP broker, and for
+> real isolation run the agent in a container, VM or separate OS user that has **only** the MCP connection to Unspoken.
+> Each `unlock` replaces the vault's data key, so a key copied during one session can't read anything written after
+> the next. Details: [What it does NOT protect against](#what-it-does-not-protect-against).
+
 ## Quick start
 
 ```bash
@@ -109,6 +118,7 @@ there's a stronger option: the agent *describes* the request, and Unspoken sends
 # You (once): bind the secret to the host(s) it belongs to  [human proof]
 unspoken allow-host github-token api.github.com
 unspoken set stripe-key --allow-host api.stripe.com          # or bind while storing it
+unspoken allow-host example-pw api.example.com --in-body       # only for APIs that need it in the URL or body
 
 # Agent: shell or the MCP tool unspoken_http
 unspoken http GET https://api.github.com/user --auth bearer:github-token
@@ -119,7 +129,7 @@ unspoken http POST https://api.example.com/login --json '{"user":"ada","password
 | Rule | Why |
 |---|---|
 | A secret is only sent to **hosts it's bound to** (`api.x.com`, `*.x.com`, `host:8443`). Unbound secrets go nowhere. | A prompt-injected "send the key to evil.example" fails. Binding a host needs human proof. |
-| Placeholders (`{{secret:NAME}}`) are only allowed in **headers, query and body**, never in scheme, host, port or `user:pass@`. | A value in a hostname would leak through DNS before any request is made. |
+| Placeholders (`{{secret:NAME}}`) go in **headers** (or `--auth`). The URL path/query and the body need the secret's opt-in (`allow-host NAME HOST --in-body`, human proof). Never in scheme, host, port or `user:pass@`. | A value in a hostname would leak through DNS. A value in a body could be *published on the allowed host itself*: a GitHub token posted into a public gist, a Slack token into a channel. |
 | **https only** (plain http only to `localhost`). Redirects are **not followed**. | No downgrade, and no "redirect the key to another host". |
 | Values are filled in with the right encoding: URL-escaped in the query, JSON-escaped in `--json` bodies, line breaks rejected in headers. | No injection through odd characters in a secret. |
 | The response is masked (all vault values), cookies are hidden, binary bodies aren't shown, text is capped at 64 KB. | Even an API that echoes your key back can't leak it to the chat. |
@@ -194,8 +204,10 @@ When an agent needs a sensitive secret, an **approval window pops up** (on by de
 └────────────────────────────────────────────────────────────────────┘
 ```
 
-**Approvals cover the exact command** you saw: same program, arguments and folder (for `http`: same method and URL).
-If the agent changes anything (`select` becomes `drop table`), it needs a new approval. Press **E** (or
+**Approvals cover the exact command** you saw: same program, arguments and folder.
+For `http`: same method, URL, headers and body. If the agent changes anything (`select` becomes `drop table`), it needs
+a new approval. The window shows the whole command, folder included; a command too long to show in full (over 4,000
+characters) can't be approved at all, only denied. Press **E** (or
 `approve <id> --any-command`) to allow any use of those secrets for the approval's duration, or make that the default
 with `config set approval-scope secret` (human proof).
 
@@ -433,11 +445,11 @@ Exit codes: `0` ok, `1` error, `2` usage / needs a human, `3` locked or no vault
 
 | Leak path | Protection |
 |---|---|
-| Chat log / model provider | Values never returned by any MCP tool or command. `run` output is redacted: raw, Base64 and URL-encoded forms, even across output chunks, for **every** vault secret, not only the injected ones. |
+| Chat log / model provider | Values never returned by any MCP tool or command. `run` output is redacted: raw, Base64/Base64url (also inside longer encoded text such as `Basic user:token`), URL-encoded, hex and JSON-escaped forms, even across output chunks, for **every** vault secret, not only the injected ones. |
 | Shell history, process list | Values are never arguments. They're passed to children through the environment only. |
 | `/tmp`, `%TEMP%` | Never used. Atomic writes go next to the target, in the private vault folder. |
 | Vault file, backups, sync | AES-256-GCM. A random 256-bit data key is wrapped by PBKDF2-SHA256 (600k iterations). Secret names, policies, requests and grants are all inside the encrypted payload. Tampering is detected. |
-| Unlocked session | Windows: DPAPI (bound to your user account and machine). macOS: login Keychain. Linux: owner-only file in RAM-backed `$XDG_RUNTIME_DIR`. Expires automatically. `lock` ends it now. |
+| Unlocked session | Windows: DPAPI (bound to your user account and machine). macOS: login Keychain. Linux: owner-only file in RAM-backed `$XDG_RUNTIME_DIR`. Expires automatically. `lock` ends it now. Every `unlock` (and `passwd`) re-encrypts the vault under a **new data key**, so a session key copied earlier stops working. |
 | Clipboard | Windows: excluded from clipboard history and cloud sync. macOS: concealed/transient, this Mac only. Conditional auto-clear on both. Single paste on Linux. |
 | Prompt injection ("use prod-db") | Per-agent allow/deny lists, sensitive secrets, approvals bound to agent + secret + time window. |
 | "Who used my key?" | Hash-chained audit log (`audit --verify`). Records agent, secret **names**, program name, never values; names are encrypted, readable only when unlocked. |
@@ -451,10 +463,15 @@ Exit codes: `0` ok, `1` error, `2` usage / needs a human, `3` locked or no vault
 
 Full threat model, per attacker: [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
 
-- **Malicious code running as your user while the vault is unlocked.** It can read the session key, edit config files,
-  or claim another agent's name (unless the agent's policy requires attestation, see `--attest`). Unspoken stops **accidental** leaks and
-  **naive prompt injection** by cooperating agents. It is not a sandbox. Keep sessions short, `lock` when done, and run
-  untrusted agents in a container or VM.
+- **Code running as your user while the vault is unlocked, including an agent with shell access.** It can read the
+  session key and decrypt the vault (values, policies, grants), edit config files, or claim another agent's name
+  (unless the agent's policy requires attestation, see `--attest`). Coding agents that run shell commands as you fall in
+  this group once they're prompt-injected. Unspoken stops **accidental** leaks and prompt injection through its own
+  interfaces (MCP tools, `unspoken` commands); it is not a sandbox. Keep sessions short, `lock` when done, and run
+  agents you don't fully trust in a container, VM or separate OS user with only the MCP connection to Unspoken.
+  Each `unlock` replaces the data key, which limits a copied key to the vault as it was during that session.
+- **Agent names are labels.** Without `--attest`, any agent can claim any name and get that name's policy and approvals;
+  `policy set` and `policy list` say so. Keep `default` at least as strict as any unattested named policy.
 - **A child process that deliberately transforms or exfiltrates a secret.** The proxy sandbox stops programs that
   honour proxy settings from reaching unbound hosts, but a program can open raw sockets and ignore it; `--sandbox
   offline` stops all network use. Neither stops it from writing the value to a file. Only inject secrets into commands

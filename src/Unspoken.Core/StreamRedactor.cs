@@ -108,11 +108,53 @@ public sealed class StreamRedactor
         }
     }
 
-    private static IEnumerable<string> Variants(string value)
+    /// <summary>Shortest encoded fragment we mask on its own (shorter ones would mask ordinary text).</summary>
+    private const int MinFragmentLength = 8;
+
+    /// <summary>
+    /// Forms a value commonly takes in program output: raw, Base64 / Base64url at any byte offset (e.g. inside
+    /// "Basic base64(user:token)"), URL-encoded, hex and JSON-escaped.
+    /// </summary>
+    internal static IEnumerable<string> Variants(string value)
     {
         yield return value;
-        yield return Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
-        yield return Convert.ToBase64String(Encoding.UTF8.GetBytes(value)).TrimEnd('=');
         yield return Uri.EscapeDataString(value);
+        var json = System.Text.Json.JsonEncodedText.Encode(value).ToString();
+        if (json != value)
+        {
+            yield return json;
+        }
+
+        var bytes = Encoding.UTF8.GetBytes(value);
+        yield return Convert.ToHexStringLower(bytes);
+        yield return Convert.ToHexString(bytes);
+
+        foreach (var b64 in Base64Forms(bytes))
+        {
+            yield return b64;
+            yield return b64.Replace('+', '-').Replace('/', '_');
+        }
+    }
+
+    private static IEnumerable<string> Base64Forms(byte[] bytes)
+    {
+        var full = Convert.ToBase64String(bytes);
+        yield return full;
+        yield return full.TrimEnd('=');
+
+        // Embedded in a longer byte stream, the value starts at offset 0, 1 or 2 of a 3-byte group. The 4-character
+        // groups that also hold neighbouring bytes differ; the groups in between are always the same. Mask those.
+        for (var offset = 0; offset < 3; offset++)
+        {
+            var shifted = new byte[offset + bytes.Length];
+            bytes.CopyTo(shifted, offset);
+            var encoded = Convert.ToBase64String(shifted);
+            var start = offset == 0 ? 0 : 4;
+            var end = shifted.Length % 3 == 0 ? encoded.Length : encoded.Length - 4;
+            if (end - start >= MinFragmentLength)
+            {
+                yield return encoded[start..end];
+            }
+        }
     }
 }

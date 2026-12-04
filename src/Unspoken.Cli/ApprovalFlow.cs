@@ -143,17 +143,20 @@ internal static class ApprovalWindow
             Terminal.Info();
             Terminal.Info($"  Agent:    {request.Agent}");
             Terminal.Info($"  Secrets:  {string.Join(", ", request.Secrets)}");
-            Terminal.Info($"  Command:  {request.Command ?? "-"}");
+            Terminal.Info($"  Command:  {ApprovalScope.Clean(request.Command ?? "-")}");
+            var reviewable = !ApprovalScope.IsTooLongToReview(request.Command);
             Terminal.Info($"  Asked at: {request.Created.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)}");
             Terminal.Info();
-            Terminal.Info(request.Scope is null
+            Terminal.Info(!reviewable
+                ? $"  {PolicyCommands.TooLongToApprove}{Environment.NewLine}  [D] deny    [Esc] decide later"
+                : request.Scope is null
                 ? $"  [A] approve for {Duration.Format(duration)}    [D] deny    [Esc] decide later"
                 : $"  [A] approve exactly this for {Duration.Format(duration)}    [E] approve every use of these secrets    [D] deny    [Esc] later");
 
             while (true)
             {
                 var key = Console.ReadKey(intercept: true).Key;
-                if (key == ConsoleKey.A || (key == ConsoleKey.E && request.Scope is not null))
+                if (reviewable && (key == ConsoleKey.A || (key == ConsoleKey.E && request.Scope is not null)))
                 {
                     var anyCommand = key == ConsoleKey.E;
                     using var vault = HumanGate.Open(ctx, $"Approving {string.Join(", ", request.Secrets)} for '{request.Agent}'" +

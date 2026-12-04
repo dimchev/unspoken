@@ -43,7 +43,7 @@ public class CommandBoundApprovalTests
         var ex = Assert.Throws<ApprovalRequiredException>(() => Run(broker, ["psql", "-c", "select 1"], home.Root));
 
         using var vault = broker.OpenVault(writable: false);
-        Assert.Equal("psql -c \"select 1\"", vault.FindRequest(ex.RequestId)!.Command);
+        Assert.Equal($"psql -c \"select 1\"   (in {Path.GetFullPath(home.Root)})", vault.FindRequest(ex.RequestId)!.Command);
         Assert.NotNull(vault.FindRequest(ex.RequestId)!.Scope);
     }
 

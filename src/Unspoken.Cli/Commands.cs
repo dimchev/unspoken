@@ -25,7 +25,8 @@ internal static class Commands
         try
         {
             Terminal.Info("Unlocking...");
-            dek = SecretVault.UnwrapKey(ctx.Paths, password);
+            // A fresh data key per unlock: a key copied out of an earlier session stops working from here on.
+            dek = SecretVault.UnwrapAndRotateKey(ctx.Paths, password);
         }
         catch (UnspokenException)
         {

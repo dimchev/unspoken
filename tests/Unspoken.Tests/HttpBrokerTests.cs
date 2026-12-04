@@ -224,6 +224,7 @@ public class HttpBrokerPolicyTests
     {
         using var home = new TestHome();
         var broker = Setup(home, false, "api.github.com");
+        BrokerFactory.WithVault(broker, v => v.SetAllowInBody("github", true)); // this test puts it in the query/body
 
         broker.PrepareHttp("copilot", GitHub("https://api.github.com/repos/x/y?token={{secret:github}}"));
 
@@ -282,6 +283,7 @@ public class HttpBrokerPolicyTests
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         var broker = Setup(home, false, $"localhost:{port}");
+        BrokerFactory.WithVault(broker, v => v.SetAllowInBody("github", true)); // this test puts it in the query/body
 
         // Minimal HTTP/1.1 server: echoes the raw request (headers + body) back as the response body.
         var server = Task.Run(async () =>

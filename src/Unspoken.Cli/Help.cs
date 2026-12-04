@@ -22,7 +22,7 @@ internal static class Help
             Control what agents may do (humans):
               policy list | set <agent> ... | rm <agent>      Per-agent allow/deny/approve rules  [human proof]
               protect <name> / unprotect <name>               Sensitive = every use needs approval
-              allow-host <name> <host> / deny-host <name> <host>   Where a secret may be sent by 'http'  [allow: human proof]
+              allow-host <name> <host> [--in-body] / deny-host <name> <host>   Where a secret may be sent by 'http' (headers only unless --in-body)  [allow: human proof]
               requests                                        Pending approval requests
               approve <id> [--for 15m] [--any-command] / deny <id>   Approvals cover the exact command  [approve needs human proof]
               policy set <agent> --attest vscode              Agent must run inside a signed VS Code (spoofed names are refused)
@@ -114,7 +114,7 @@ internal static class Help
         4. **HTTP APIs: let Unspoken make the call** (the secret never reaches any process you control):
            - MCP: `unspoken_http` with `url: "https://api.github.com/user"`, `auth: {"type": "bearer", "secret": "github-token"}`
            - Shell: `unspoken http GET https://api.github.com/user --auth bearer:github-token`
-           - Placeholders: `{{secret:NAME}}` in headers, query or body. Never in the host.
+           - Placeholders: `{{secret:NAME}}` in headers (or `auth`). URL query and body only if the user allowed it (`allow-host NAME HOST --in-body`). Never in the host.
         5. CLIs, database clients, scripts: inject the secret as an environment variable into the one command that needs it:
            - MCP: `unspoken_run` with `command: "python"`, `args: ["app.py"]`, `env: {"OPENAI_API_KEY": "OPENAI_API_KEY"}`
            - Shell: `unspoken run -e PGPASSWORD=prod-db -- psql -h db.example.com -U app`

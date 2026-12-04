@@ -453,6 +453,10 @@ public static partial class TeamVault
         {
             return ReadLive(store, SecretPath(FileId(key, name)), state, key) is not null;
         }
+        catch (TeamFileGatedException)
+        {
+            return true; // the Hub withholds it until team approval: it's there (and 'link' must work, as 'team secrets' says)
+        }
         finally
         {
             CryptographicOperations.ZeroMemory(key);

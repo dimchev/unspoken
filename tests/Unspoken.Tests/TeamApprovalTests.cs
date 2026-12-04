@@ -8,6 +8,9 @@ namespace Unspoken.Tests;
 internal sealed class FakeHubStore(string location, string folder) : ITeamStore
 {
     private static readonly ConcurrentDictionary<string, string> Folders = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Folders whose secret files this fake Hub withholds, as a Hub does until team approval.</summary>
+    public static readonly ConcurrentDictionary<string, bool> Withheld = new(StringComparer.OrdinalIgnoreCase);
     private readonly FolderTeamStore _inner = new(folder);
 
     public static string Register(string folder)
@@ -20,7 +23,10 @@ internal sealed class FakeHubStore(string location, string folder) : ITeamStore
 
     public string Location { get; } = location;
     public IReadOnlyList<TeamStoreEntry> List(string dir) => _inner.List(dir);
-    public byte[]? Read(string path, int maxBytes) => _inner.Read(path, maxBytes);
+    public byte[]? Read(string path, int maxBytes) =>
+        Withheld.ContainsKey(folder) && path.StartsWith("secrets/", StringComparison.Ordinal) && _inner.Read(path, maxBytes) is not null
+            ? throw new TeamFileGatedException(path)
+            : _inner.Read(path, maxBytes);
     public void Write(string path, byte[] data) => _inner.Write(path, data);
     public bool TryCreate(string path, byte[] data) => _inner.TryCreate(path, data);
     public void Delete(string path) => _inner.Delete(path);
@@ -261,6 +267,24 @@ public sealed class TeamApprovalTests : IDisposable
 
         With(_alice, _aliceKey, v => TeamVault.SetRule(v, "acme", "prod-*", 0));
         Assert.Equal(0, Protected());
+    }
+
+    [Fact]
+    public void A_secret_the_hub_withholds_can_still_be_linked_but_a_missing_one_cant()
+    {
+        CreateTeamWithBob();
+        With(_alice, _aliceKey, v => TeamVault.Put(v, "acme", "prod-db", "prod-value-1234"));
+        FakeHubStore.Withheld[_folder] = true;
+        try
+        {
+            using var vault = SecretVault.Open(_bob.Paths, _bobKey, writable: false);
+            Assert.True(TeamVault.Exists(vault, "acme", "prod-db"));
+            Assert.False(TeamVault.Exists(vault, "acme", "no-such-secret"));
+        }
+        finally
+        {
+            FakeHubStore.Withheld.TryRemove(_folder, out _);
+        }
     }
 
     [Fact]
